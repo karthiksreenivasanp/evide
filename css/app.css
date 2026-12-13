@@ -625,7 +625,8 @@ button.ge:hover { box-shadow: 0 6px 16px -8px rgba(6, 51, 26, .4); filter: satur
 .control.has-icon input { padding-left: 40px; }
 .row-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 .row-2 > .is-narrow { min-width: 0; }
-@media (max-width: 380px) { .row-2 { grid-template-columns: minmax(0, 1fr); } }
+.row-loc { grid-template-columns: minmax(0, 1fr) 116px; }
+@media (max-width: 380px) { .row-2, .row-loc { grid-template-columns: minmax(0, 1fr); } }
 .dupe:empty { display: none; }
 .dupe { color: var(--hand-800); }
 .more { border: 1px solid var(--line-200); border-radius: var(--r-md); background: #FBFCFB; }

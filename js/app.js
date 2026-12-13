@@ -822,7 +822,7 @@ function openSceneForm(id = null) {
         <summary><span>More details</span><span class="opt">optional</span>${icon('chevron-down', 18, 'more-chev')}</summary>
         <div class="more-body">
           <div class="row-2">${segHTML('setting', 'Set', C.SETTINGS, s.setting)}${segHTML('storyTime', 'Story time', C.STORY_TIMES, s.storyTime)}</div>
-          <div class="row-2">
+          <div class="row-2 row-loc">
             ${fieldHTML({ name: 'location', label: 'Set or location', value: s.location, placeholder: 'Location A, Ollur', max: 160, ic: 'map-pin' })}
             ${fieldHTML({ name: 'duration', label: 'Duration (min)', type: 'text', value: s.duration ? String(s.duration) : '', placeholder: '60', mode: 'numeric', max: 3, cls: 'is-narrow' })}
           </div>

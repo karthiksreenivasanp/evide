@@ -5,6 +5,12 @@ A small call sheet app for Malayalam film shoots. *Evide* means “where” in M
 - **Live app:** https://www.karthiksreenivasanp.social/evide/ (no sign-in; https://karthiksreenivasanp.github.io/evide/ redirects there)
 - **Design:** [Figma file](https://www.figma.com/design/Gdisv5pXUYCXuALdne6pac): color variables, Anek Malayalam text styles, components, phone and laptop screens
 
+| Call sheet | Day view | Edit scene | Paste a list |
+|---|---|---|---|
+| ![Call sheet on a phone](docs/screenshots/1-phone-call-sheet.png) | ![Day view](docs/screenshots/2-phone-day-view.png) | ![Edit scene](docs/screenshots/3-phone-edit-scene.png) | ![Paste a scene list](docs/screenshots/4-phone-paste-list.png) |
+
+![Laptop: editor with the live call sheet](docs/screenshots/5-laptop-editor-live-sheet.png)
+
 ## What it does
 
 | Part | What you can do |
