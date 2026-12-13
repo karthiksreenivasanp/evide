@@ -1,6 +1,7 @@
 import * as C from './core.js';
 import { icon } from './icons.js';
 import { CONFIG } from './config.js';
+import { initCardPhysics, cascade, playIntro } from './motion.js';
 
 /* ============ helpers ============ */
 const $ = (s, r = document) => r.querySelector(s);
@@ -32,19 +33,16 @@ const UI_KEY = 'evide:ui';
 let loaded = C.loadState(store);
 let state = loaded.state;
 let ui = (() => { try { return { view: 'list', ...JSON.parse(store.getItem(UI_KEY) || '{}') }; } catch { return { view: 'list' }; } })();
-const AI_STORE = 'evide:ai';
-let aiConf = (() => { try { return { key: '', model: C.AI_DEFAULT_MODEL, ...JSON.parse(store.getItem(AI_STORE) || '{}') }; } catch { return { key: '', model: C.AI_DEFAULT_MODEL }; } })();
-if (!C.AI_MODELS.some(m => m.id === aiConf.model)) aiConf.model = C.AI_DEFAULT_MODEL;
-const aiEndpoint = () => (CONFIG.aiProxy ? CONFIG.aiProxy.replace(/\/+$/, '') : C.AI_ENDPOINT);
-const aiReady = () => !!CONFIG.aiProxy || !!aiConf.key;
-function saveAi() { try { store.setItem(AI_STORE, JSON.stringify(aiConf)); } catch { /* ignore */ } }
+// The AI key never reaches the browser: requests go to a small server that holds it (see worker/).
+const aiEndpoint = () => String(CONFIG.aiEndpoint || '').replace(/\/+$/, '');
+const aiReady = () => !!aiEndpoint();
+try { store.removeItem('evide:ai'); } catch { /* older builds kept a key here; remove it */ }
 let route = { name: 'day' };
 let personId = null;
 let shared = null;
 let saveTimer = null;
 let lastSaved = null;
 let saveFailed = false;
-let sheetIntroPlayed = false;
 let tabChanged = false;
 
 const NAV = [
@@ -160,8 +158,17 @@ function go(name) {
   else location.hash = '#/' + name;
 }
 
+let pendingDemo = false;
+function useDemoOnce() {
+  if (!pendingDemo) return;
+  pendingDemo = false;
+  state = C.demoState();
+  persist();
+}
+
 async function onRoute() {
   const prev = route;
+  if (pendingDemo && !location.hash.startsWith('#/s/')) useDemoOnce();
   route = parseRoute();
   if (route.name !== 'shared' && location.hash !== '#/' + route.name) history.replaceState(null, '', '#/' + route.name);
   if (route.name === 'shared') await loadShared(route.token);
@@ -217,22 +224,17 @@ function prodMeta(st = state) {
   return parts.join(', ') || 'Set the shoot day';
 }
 
-function brandHTML() {
-  return `<a class="brand" href="#/sheet" aria-label="Evide home">
-    <img class="brand-logo" src="assets/img/logo-64.png" srcset="assets/img/logo-64.png 1x, assets/img/logo-192.png 3x" alt="" width="36" height="36">
-    <span class="brand-text"><span class="wm">evide</span><span class="tag" lang="ml">എവിടെ, എപ്പോൾ</span></span>
-  </a>`;
+const LOGO = `<img class="brand-logo" src="assets/img/logo-64.png" srcset="assets/img/logo-64.png 1x, assets/img/logo-192.png 3x" alt="" width="40" height="40">`;
+
+function titleBlock(st, cls) {
+  const t = C.splitTitle(st.day.title);
+  return `<span class="${cls}"><span class="pt-main ${t.main ? '' : 'is-empty'}">${t.main ? esc(t.main) : 'Untitled production'}</span><span class="pt-meta">${esc(prodMeta(st))}</span></span>`;
 }
 
 function renderChrome() {
   const isShared = route.name === 'shared';
-  const t = C.splitTitle(state.day.title);
   $('#sidebar').innerHTML = isShared ? '' : `
-    ${brandHTML()}
-    <a class="prod" href="#/day">
-      <span class="prod-title ${t.main ? '' : 'is-empty'}">${t.main ? esc(t.main) : 'Untitled production'}</span>
-      <span class="prod-meta">${esc(prodMeta())}</span>
-    </a>
+    <a class="side-brand" href="#/day" aria-label="Evide: edit the shoot day">${LOGO}${titleBlock(state, 'side-title')}</a>
     <nav class="side-nav" aria-label="Sections">
       ${NAV.map(n => `<a href="#/${n.id}" class="nav-item ${route.name === n.id ? 'is-active' : ''}" ${route.name === n.id ? 'aria-current="page"' : ''}>
         ${icon(n.icon, 18)}<span class="nav-label">${n.label}</span>${n.count ? `<span class="count">${n.count()}</span>` : ''}</a>`).join('')}
@@ -246,12 +248,13 @@ function renderChrome() {
     </div>
     <div class="side-foot" id="save-status-side"></div>`;
 
+  const tbState = isShared && shared?.state ? shared.state : state;
   $('#topbar').innerHTML = isShared ? `
-    ${brandHTML()}
-    <span class="topbar-title">Shared call sheet</span>
+    <a class="brand" href="#/sheet" aria-label="Open Evide">${LOGO}</a>
+    ${titleBlock(tbState, 'tb-title')}
     <button type="button" class="icon-btn" data-action="print" aria-label="Print or save PDF">${icon('printer', 20)}</button>` : `
-    ${brandHTML()}
-    <span class="topbar-spacer"></span>
+    <a class="brand" href="#/sheet" aria-label="Evide: call sheet">${LOGO}</a>
+    ${titleBlock(state, 'tb-title')}
     <span class="save-pill" id="save-status-top" aria-live="polite"></span>
     <button type="button" class="icon-btn" data-action="share" aria-label="Share call sheet">${icon('share-2', 20)}</button>
     <button type="button" class="icon-btn" data-action="more" aria-label="More options">${icon('ellipsis', 20)}</button>`;
@@ -301,7 +304,7 @@ function renderMain() {
   main.innerHTML = html;
   main.dataset.view = v;
   if (v === 'day') bindDay();
-  if ((v === 'sheet' || v === 'shared') && !sheetIntroPlayed) { playSheetIntro(main); sheetIntroPlayed = true; }
+  watchHeroForTopbar();
   renderFab();
 }
 
@@ -345,7 +348,6 @@ function readinessHTML() {
 
 function viewDay() {
   const d = state.day;
-  const isEmpty = !d.title && !d.date && !d.location && !d.generalCall && !state.scenes.length && !state.cast.length;
   const field = f => {
     const id = 'f-' + f.key;
     const val = esc(d[f.key] || '');
@@ -362,11 +364,6 @@ function viewDay() {
   };
   return `<div class="view view-day">
     ${vhead('Shoot day', 'ദിവസം', 'what the whole unit needs first')}
-    ${isEmpty ? `<section class="callout">
-      <span class="callout-ic" aria-hidden="true">${icon('clapperboard', 22)}</span>
-      <div><p class="callout-title">New here?</p><p>Fill in the day below, or load a sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali) to see a finished sheet.</p></div>
-      ${btn('Load demo day', 'clapperboard', 'data-action="demo"')}
-    </section>` : ''}
     ${readinessHTML()}
     <form class="props" id="day-form" novalidate autocomplete="off">${DAY_FIELDS.map(field).join('')}</form>
   </div>`;
@@ -484,7 +481,6 @@ function heroHTML(st, { mode }) {
   const kicker = d.dayNumber ? `Day ${esc(d.dayNumber)} call sheet` : 'Call sheet';
   const call = C.splitTime12(d.generalCall);
   return `<section class="hero" aria-labelledby="hero-title-${mode}">
-    <span class="hero-hand" aria-hidden="true"></span>
     <p class="hero-kicker">${kicker}</p>
     <h${mode === 'own' || mode === 'shared' ? 1 : 2} class="hero-title" id="hero-title-${mode}">${t.main ? esc(t.main) : 'Untitled production'}</h${mode === 'own' || mode === 'shared' ? 1 : 2}>
     ${t.sub ? `<p class="hero-sub">${esc(t.sub)}</p>` : ''}
@@ -622,13 +618,16 @@ function sheetDoc(st, { mode }) {
   </article>`;
 }
 
-function playSheetIntro(root) {
-  if (reduceMotion()) return;
-  const hand = $('.hero-hand', root);
-  if (hand) hand.classList.add('reach');
-  const parts = $$('.hero-kicker, .hero-title, .hero-sub, .hero-date, .hero-ww .ww, .hero-stats li', root);
-  parts.forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 520, delay: 120 + i * 45, easing: EASE, fill: 'backwards' }));
-  $$('.schedule > li, .ge', root).forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], { duration: 420, delay: 360 + Math.min(i, 10) * 40, easing: EASE, fill: 'backwards' }));
+// On the call sheet the top bar title appears once the big header card scrolls away.
+let heroObserver = null;
+function watchHeroForTopbar() {
+  if (heroObserver) { heroObserver.disconnect(); heroObserver = null; }
+  const bar = $('#topbar');
+  const hero = $('#main .hero');
+  if (!hero || !('IntersectionObserver' in window)) { bar.classList.remove('title-hidden'); return; }
+  bar.classList.add('title-hidden');
+  heroObserver = new IntersectionObserver(([en]) => bar.classList.toggle('title-hidden', en.isIntersecting), { rootMargin: '-64px 0px 0px 0px', threshold: 0 });
+  heroObserver.observe(hero);
 }
 
 /* ---------- Shared view ---------- */
@@ -971,14 +970,9 @@ Scene 63 - Biji travel agency-il ticket book cheyyunnu. Interior, day 1 PM
 Lunch break 1:30 PM
 Scene 64 - Saajan and Jaison at the police station, after lunch`;
 
-const readerSub = r => r === 'ai'
-  ? 'Groq AI reads numbers, times, sets and characters. Nothing is added until you confirm.'
-  : 'The built-in reader picks out scene numbers and times. Nothing is added until you confirm.';
-
-function currentReader() {
-  if (ui.reader === 'rule') return 'rule';
-  return aiReady() ? 'ai' : 'rule';
-}
+const pasteSub = () => aiReady()
+  ? 'AI reads scene numbers, times, sets and characters. Nothing is added until you confirm.'
+  : 'Evide reads scene numbers and times. Nothing is added until you confirm.';
 
 const skippedRow = r => r.source === 'ai' && /^Not a scene/.test((r.issues || [])[0] || '');
 
@@ -1007,11 +1001,10 @@ function resultRowHTML(r, i) {
 function openPaste({ draft = '' } = {}) {
   let parsed = [];
   let ctrl = null;
-  const reader = currentReader();
   const header = `<header class="sh-head chat-head">
       <button type="button" class="icon-btn icon-btn-on-dark" data-close aria-label="Close">${icon('x', 22)}</button>
-      <span class="chat-avatar" aria-hidden="true">${icon(reader === 'ai' ? 'sparkles' : 'clipboard-paste', 20)}</span>
-      <div class="sh-titles"><h2 class="sh-title" id="sheet-title">Paste a scene list</h2><p class="sh-sub" id="reader-sub">${readerSub(reader)}</p></div>
+      <span class="chat-avatar" aria-hidden="true">${icon(aiReady() ? 'sparkles' : 'clipboard-paste', 20)}</span>
+      <div class="sh-titles"><h2 class="sh-title" id="sheet-title">Paste a scene list</h2><p class="sh-sub">${pasteSub()}</p></div>
     </header>`;
   openSheet({
     cls: 'sheet-chat', header,
@@ -1021,16 +1014,7 @@ function openPaste({ draft = '' } = {}) {
         <div class="bubble in"><p>Paste your one-line order, one scene per line, in Malayalam, English or Manglish. Times can sit anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
           <button type="button" class="link-btn" data-example>${icon('clipboard-paste', 16)}<span>Use an example list</span></button></div>
       </div>`,
-    footer: `<div class="reader-row">
-        <span class="reader-label" id="reader-label">Read with</span>
-        <div class="seg seg-mini" role="radiogroup" aria-labelledby="reader-label">
-          <span class="seg-thumb" style="--x:${reader === 'ai' ? 0 : 1}"></span>
-          <button type="button" role="radio" class="seg-btn ${reader === 'ai' ? 'is-on' : ''}" aria-checked="${reader === 'ai'}" data-reader="ai">${icon('sparkles', 15)}<span>AI (Groq)</span></button>
-          <button type="button" role="radio" class="seg-btn ${reader === 'rule' ? 'is-on' : ''}" aria-checked="${reader === 'rule'}" data-reader="rule"><span>Built-in</span></button>
-        </div>
-        <button type="button" class="link-btn reader-setup" data-ai-settings>${icon('key-round', 15)}<span>${aiReady() ? 'AI settings' : 'Set up AI'}</span></button>
-      </div>
-      <div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
+    footer: `<div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
       <div class="composer">
         <label class="sr-only" for="paste-input">Scene list</label>
         <textarea id="paste-input" rows="1" placeholder="Paste or type, one scene per line" data-autofocus>${esc(draft)}</textarea>
@@ -1053,20 +1037,6 @@ function openPaste({ draft = '' } = {}) {
         addBtn.disabled = n === 0;
         $('span', addBtn).textContent = n ? `Add ${plural(n, 'scene', 'scenes')}` : 'Add scenes';
       };
-      const setReader = r => {
-        ui.reader = r; saveUi();
-        $$('[data-reader]', sh).forEach(b => { const on = b.dataset.reader === r; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on); });
-        $('.seg-mini .seg-thumb', sh).style.setProperty('--x', r === 'ai' ? 0 : 1);
-        $('#reader-sub', sh).textContent = readerSub(r);
-        $('.chat-avatar', sh).innerHTML = icon(r === 'ai' ? 'sparkles' : 'clipboard-paste', 20);
-      };
-      sh.addEventListener('click', e => {
-        const b = e.target.closest('[data-reader]');
-        if (!b) return;
-        if (b.dataset.reader === 'ai' && !aiReady()) { openAiSettings({ returnTo: () => openPaste({ draft: ta.value }) }); return; }
-        setReader(b.dataset.reader);
-      });
-      $('[data-ai-settings]', sh).addEventListener('click', () => openAiSettings({ returnTo: () => openPaste({ draft: ta.value }) }));
       const showResults = (rows, meta, notice) => {
         parsed = rows;
         if (notice) pop(bubble('in notice', `<p>${icon('triangle-alert', 16)}<span>${esc(notice)}</span></p>`));
@@ -1081,15 +1051,15 @@ function openPaste({ draft = '' } = {}) {
       const send = async () => {
         const text = ta.value.trim();
         if (!text || sendBtn.disabled) { ta.focus(); return; }
-        const r = currentReader();
         $$('.bubble.result, .bubble.out, .bubble.notice, .bubble.typing', chat).forEach(b => b.remove());
         parsed = []; updateAdd();
         const now = C.formatTime12(C.fromMinutes(new Date().getHours() * 60 + new Date().getMinutes()));
         pop(bubble('out', `<p class="pre">${esc(text)}</p><span class="bubble-meta">${now}${icon('check', 14)}</span>`));
         ta.value = ''; grow();
-        const rule = () => C.parseSceneList(text).map(x => ({ ...x, castIds: [], unknownCast: [], location: '', source: 'rule' }));
-        if (r !== 'ai') { showResults(rule(), { text: 'Read by the built-in reader', ai: false }); return; }
-        const typing = bubble('in typing', `<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Reading with Groq…</span>`);
+        const basic = () => C.parseSceneList(text).map(x => ({ ...x, castIds: [], unknownCast: [], location: '', source: 'rule' }));
+        const basicMeta = { text: 'Scene numbers and times read on this device.', ai: false };
+        if (!aiReady()) { showResults(basic(), basicMeta); return; }
+        const typing = bubble('in typing', `<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Reading the list…</span>`);
         pop(typing);
         scrollDown();
         sendBtn.disabled = true;
@@ -1097,14 +1067,14 @@ function openPaste({ draft = '' } = {}) {
         const timer = setTimeout(() => ctrl.abort(), 30000);
         const t0 = performance.now();
         try {
-          const res = await C.requestAiScenes({ text, cast: state.cast, key: aiConf.key, model: aiConf.model, endpoint: aiEndpoint(), signal: ctrl.signal });
+          const res = await C.requestAiScenes({ text, cast: state.cast, endpoint: aiEndpoint(), signal: ctrl.signal });
           if (!sh.isConnected) return;
           typing.remove();
-          showResults(res.rows, { text: `Read by Groq, ${res.model.split('/').pop()}, ${((performance.now() - t0) / 1000).toFixed(1)} s. Times are kept only when written in the line.`, ai: true });
+          showResults(res.rows, { text: `Read by AI in ${((performance.now() - t0) / 1000).toFixed(1)} s. Times are used only when written in the line.`, ai: true });
         } catch (err) {
           if (!sh.isConnected) return;
           typing.remove();
-          showResults(rule(), { text: 'Read by the built-in reader', ai: false }, `${C.aiErrorMessage(err)} The built-in reader was used instead.`);
+          showResults(basic(), basicMeta, `${C.aiErrorMessage(err)} Scene numbers and times were read without AI.`);
         } finally {
           clearTimeout(timer);
           ctrl = null;
@@ -1124,75 +1094,6 @@ function openPaste({ draft = '' } = {}) {
         commit(st => {
           picks.forEach((row, i) => st.scenes.push({ id: ids[i], number: row.number, time: row.time, description: row.description, setting: row.setting, storyTime: row.storyTime, location: row.location || '', duration: null, castIds: row.castIds || [], notes: '' }));
         }, { highlight: ids, message: `Added ${plural(picks.length, 'scene', 'scenes')}`, undoable: true });
-      });
-    }
-  });
-}
-
-/* ---------- AI helper settings ---------- */
-function openAiSettings({ returnTo = null } = {}) {
-  const viaProxy = !!CONFIG.aiProxy;
-  const saved = !!aiConf.key;
-  openSheet({
-    form: true,
-    title: 'AI helper',
-    sub: 'Groq reads pasted scene lists for you.',
-    body: `<div class="ai-intro"><span class="ai-badge" aria-hidden="true">${icon('sparkles', 22)}</span>
-        <p>When you paste a one-line order, Groq picks out each scene number, time, INT/EXT, DAY/NIGHT, set and character, and matches characters to your cast. A time is used only if it is written in the line. Nothing is added until you confirm.</p></div>
-      ${viaProxy ? `<p class="ai-status on">${icon('circle-check', 18)}<span>This site provides the AI. No key is needed.</span></p>` : `
-        <p class="ai-status ${saved ? 'on' : ''}">${icon(saved ? 'circle-check' : 'key-round', 18)}<span>${saved ? `A key is saved on this device (ends in ${esc(aiConf.key.slice(-4))}).` : 'No Groq key on this device yet.'}</span></p>
-        <div class="field" data-field="key">
-          <label for="d-key">Groq API key${saved ? ' <span class="opt">leave empty to keep the saved key</span>' : ''}</label>
-          <div class="control has-icon has-action">${icon('key-round', 18)}<input id="d-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="gsk_…" ${saved ? '' : 'data-autofocus'} aria-describedby="d-key-err d-key-hint"><button type="button" class="ctl-btn" data-reveal aria-label="Show key" aria-pressed="false">${icon('eye', 18)}</button></div>
-          <p class="hint" id="d-key-hint">Create one at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>.</p>
-          <p class="err" id="d-key-err" role="alert"></p>
-        </div>`}
-      <div class="field" data-field="model">
-        <label for="d-model">Model</label>
-        <div class="control"><select id="d-model" name="model">${C.AI_MODELS.map(m => `<option value="${m.id}" ${aiConf.model === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
-        <p class="err" id="d-model-err" role="alert"></p>
-      </div>
-      <p class="hint share-hint">${icon('info', 16)}<span>${viaProxy ? 'Pasted lists go to this site’s server and on to Groq.' : 'The key stays in this browser. Evide sends it only to api.groq.com when you read a list. It is never put in share links or printouts.'}</span></p>`,
-    footer: `${saved && !viaProxy ? btn('Remove key', 'trash-2', 'data-remove', 'danger') : btn('Cancel', '', 'data-close')}<button type="submit" class="btn btn-primary btn-grow" data-save>${icon('check', 18)}<span>Save and test</span></button>`,
-    onMount: form => {
-      clearErrorOnInput(form);
-      const input = $('#d-key', form);
-      $('[data-reveal]', form)?.addEventListener('click', e => {
-        const b = e.currentTarget;
-        const show = input.type === 'password';
-        input.type = show ? 'text' : 'password';
-        b.setAttribute('aria-pressed', show);
-        b.setAttribute('aria-label', show ? 'Hide key' : 'Show key');
-        b.innerHTML = icon(show ? 'eye-off' : 'eye', 18);
-      });
-      const saveBtn = $('[data-save]', form);
-      form.addEventListener('submit', async e => {
-        e.preventDefault();
-        if (saveBtn.disabled) return;
-        const key = viaProxy ? '' : (C.trimmed(input.value) || aiConf.key);
-        const model = $('#d-model', form).value;
-        if (!viaProxy && !key) { showErrors(form, { key: 'Paste your Groq API key.' }); return; }
-        saveBtn.disabled = true;
-        $('span', saveBtn).textContent = 'Testing…';
-        try {
-          const models = await C.checkAiKey({ key, endpoint: aiEndpoint() });
-          if (models.length && !models.includes(model)) { showErrors(form, { model: 'This model isn’t available for this key. Pick the other one.' }); return; }
-          aiConf = { key, model };
-          saveAi();
-          ui.reader = 'ai'; saveUi();
-          toast('AI helper is on');
-          if (returnTo) returnTo(); else closeSheet();
-        } catch (err) {
-          showErrors(form, { key: C.aiErrorMessage(err) });
-        } finally {
-          if (form.isConnected) { saveBtn.disabled = false; $('span', saveBtn).textContent = 'Save and test'; }
-        }
-      });
-      $('[data-remove]', form)?.addEventListener('click', () => {
-        aiConf = { key: '', model: aiConf.model };
-        saveAi();
-        toast('Groq key removed from this device');
-        if (returnTo) returnTo(); else openAiSettings();
       });
     }
   });
@@ -1277,8 +1178,7 @@ function openMore() {
     title: 'More',
     cls: 'sheet-menu',
     body: `<div class="menu">
-      <button type="button" class="menu-item" data-m="ai">${icon('sparkles', 20)}<span><strong>AI helper</strong><span>${aiReady() ? `On: Groq reads pasted scene lists (${esc((C.AI_MODELS.find(m => m.id === aiConf.model) || C.AI_MODELS[0]).label.split(',')[0])})` : 'Add a Groq key so AI can read pasted scene lists'}</span></span></button>
-      <button type="button" class="menu-item" data-m="demo">${icon('clapperboard', 20)}<span><strong>Load demo day</strong><span>A sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali), from public cast and crew details</span></span></button>
+      <button type="button" class="menu-item" data-m="demo">${icon('rotate-ccw', 20)}<span><strong>Restore demo day</strong><span>The sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali)</span></span></button>
       <button type="button" class="menu-item" data-m="paste">${icon('clipboard-paste', 20)}<span><strong>Paste scene list</strong><span>Turn your one-line order into scenes</span></span></button>
       <button type="button" class="menu-item" data-m="print">${icon('printer', 20)}<span><strong>Print or save PDF</strong><span>A clean paper copy of the sheet</span></span></button>
       <button type="button" class="menu-item is-danger" data-m="clear">${icon('trash-2', 20)}<span><strong>Clear everything</strong><span>Start a blank day on this device</span></span></button>
@@ -1289,7 +1189,6 @@ function openMore() {
       if (!b) return;
       const m = b.dataset.m;
       if (m === 'demo') loadDemo();
-      if (m === 'ai') openAiSettings();
       if (m === 'paste') openPaste();
       if (m === 'print') { await closeSheet(); printSheet(); }
       if (m === 'clear') clearAll();
@@ -1304,18 +1203,18 @@ function hasData() {
 
 async function loadDemo() {
   if (hasData()) {
-    const ok = await confirmSheet({ title: 'Replace this sheet?', body: 'The demo day replaces what is on this device now. You can undo right after.', confirm: 'Load demo day', ic: 'clapperboard' });
+    const ok = await confirmSheet({ title: 'Restore the demo day?', body: 'The Minnal Murali demo day replaces what is on this device now. You can undo right after.', confirm: 'Restore demo day', ic: 'rotate-ccw' });
     if (!ok) return;
   } else if (dlg().open) await closeSheet();
   dismissUndoToasts();
   const before = structuredClone(state);
   state = C.demoState();
   persist();
-  sheetIntroPlayed = false;
   personId = null;
   go('sheet');
   renderAll();
-  toast('Demo day loaded', { actionLabel: 'Undo', onAction: () => restore(before) });
+  cascade($('#main'));
+  toast('Demo day restored', { actionLabel: 'Undo', onAction: () => restore(before) });
 }
 
 async function clearAll() {
@@ -1338,6 +1237,7 @@ async function saveSharedCopy() {
     if (!ok) return;
   }
   dismissUndoToasts();
+  pendingDemo = false;
   const before = structuredClone(state);
   const map = new Map(shared.state.cast.map(c => [c.id, C.uid()]));
   state = C.normalizeState({
@@ -1467,10 +1367,24 @@ window.addEventListener('resize', () => {
 /* ============ boot ============ */
 function boot() {
   dlg().addEventListener('cancel', e => { e.preventDefault(); closeSheet(); });
+  initCardPhysics();
+  // First visit: open with the Minnal Murali demo day already filled in.
+  // Someone opening a shared link sees that sheet; their own Evide gets the demo when they go to it.
+  if (loaded.status === 'empty') pendingDemo = true;
+  if (pendingDemo && !location.hash.startsWith('#/s/')) useDemoOnce();
   if (!location.hash) history.replaceState(null, '', '#/' + (C.dayIsReady(state.day) ? 'sheet' : 'day'));
   route = { name: '' };
   onRoute().then(() => {
     document.documentElement.classList.add('is-ready');
+    const st = route.name === 'shared' && shared?.state ? shared.state : state;
+    const t = C.splitTitle(st.day.title);
+    const target = [...document.querySelectorAll('.brand-logo')].find(el => el.getBoundingClientRect().width > 0);
+    playIntro({
+      title: t.main || 'Call sheet',
+      meta: [st.day.dayNumber ? `Day ${st.day.dayNumber} call sheet` : 'Call sheet', st.day.date ? C.formatDate(st.day.date, 'short') : ''].filter(Boolean).join(', '),
+      target,
+      onReveal: () => cascade($('#main'), { start: 120 })
+    });
     if (loaded.status === 'corrupt') toast('Saved data couldn’t be read, so a blank sheet was started. The old data is kept as a backup in this browser.', { tone: 'danger', timeout: 9000 });
     if (!persistent) toast('This browser blocks storage. Your sheet lasts until you close the tab.', { tone: 'danger', timeout: 8000 });
   });

@@ -1,7 +1,9 @@
 name: Test and publish
 
-# GitHub Pages serves the gh-pages branch. Every push to main runs the unit
-# tests and, if they pass, copies main to gh-pages, which publishes the site.
+# Every push to main runs the unit tests, then publishes the site to the gh-pages branch.
+# If the repository has the secrets GROQ_API_KEY and CLOUDFLARE_API_TOKEN, it also deploys
+# worker/ as a Cloudflare Worker that holds the AI key as a secret, and points the live
+# site at it. The key is never written to the site or to the repository.
 on:
   push:
     branches: [main]
@@ -17,14 +19,53 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      HAS_AI_SECRETS: ${{ secrets.GROQ_API_KEY != '' && secrets.CLOUDFLARE_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
       - name: Unit tests
         run: npm test
-      - name: Publish main to gh-pages
-        run: git push --force origin HEAD:gh-pages
+
+      - name: Deploy the AI proxy with the key as a secret
+        id: ai
+        if: env.HAS_AI_SECRETS == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          WRANGLER_SEND_METRICS: 'false'
+          WRANGLER_HIDE_BANNER: 'true'
+        run: |
+          set -euo pipefail
+          out="$(npx --yes wrangler@4 deploy --config worker/wrangler.toml 2>&1)" || { echo "$out"; exit 1; }
+          echo "$out"
+          url="$(printf '%s' "$out" | grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' | head -n 1)"
+          if [ -z "$url" ]; then echo "::error::Could not find the worker URL. Open Workers & Pages in the Cloudflare dashboard once to create a workers.dev subdomain."; exit 1; fi
+          printf '%s' "$GROQ_API_KEY" | npx --yes wrangler@4 secret put GROQ_API_KEY --config worker/wrangler.toml
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Build the site
+        run: |
+          set -euo pipefail
+          mkdir _site
+          git archive HEAD | tar -x -C _site
+          if [ -n "${{ steps.ai.outputs.url }}" ]; then
+            sed -i "s#aiEndpoint: ''#aiEndpoint: '${{ steps.ai.outputs.url }}'#" _site/js/config.js
+            grep -q "${{ steps.ai.outputs.url }}" _site/js/config.js
+          fi
+
+      - name: Publish to gh-pages
+        run: |
+          set -euo pipefail
+          cd _site
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Publish ${GITHUB_SHA::7}"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages

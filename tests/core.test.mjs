@@ -224,9 +224,9 @@ test('AI request returns checked rows from the model reply', async () => {
 });
 
 test('AI errors turn into plain messages', async () => {
-  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'bad', fetchImpl: fakeFetch(401, { error: { message: 'Invalid API Key' } }) }), e => /rejected the API key/.test(C.aiErrorMessage(e)));
-  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: fakeFetch(429, {}) }), e => /rate limit/.test(C.aiErrorMessage(e)));
+  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'bad', fetchImpl: fakeFetch(401, { error: { message: 'Invalid API Key' } }) }), e => /isn’t set up correctly/.test(C.aiErrorMessage(e)));
+  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: fakeFetch(429, {}) }), e => /AI is busy/.test(C.aiErrorMessage(e)));
   await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: fakeFetch(200, { choices: [{ message: { content: 'not json' } }] }) }), e => /couldn’t read/.test(C.aiErrorMessage(e)));
-  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: async () => { throw new TypeError('Failed to fetch'); } }), e => /Couldn’t reach Groq/.test(C.aiErrorMessage(e)));
+  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: async () => { throw new TypeError('Failed to fetch'); } }), e => /Couldn’t reach the AI service/.test(C.aiErrorMessage(e)));
   assert.deepEqual(await C.checkAiKey({ key: 'k', fetchImpl: fakeFetch(200, { data: [{ id: 'openai/gpt-oss-120b' }] }) }), ['openai/gpt-oss-120b']);
 });

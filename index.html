@@ -16,17 +16,20 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="preload" href="assets/fonts/anek-malayalam-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/anek-malayalam-malayalam-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/img/logo-192.png" as="image">
   <link rel="stylesheet" href="css/app.css">
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
+  <div class="intro" id="intro" aria-hidden="true">
+    <div class="intro-mark"><span class="intro-ring"></span><img class="intro-logo" src="assets/img/logo-192.png" alt="" width="112" height="112"></div>
+    <div class="intro-text"><p class="intro-title" lang="ml"></p><p class="intro-meta"></p></div>
+  </div>
   <div class="app">
     <aside class="sidebar" id="sidebar" aria-label="Evide"></aside>
     <header class="topbar" id="topbar"></header>
-    <main class="main" id="main" tabindex="-1">
-      <div class="boot" aria-hidden="true"><img src="assets/img/logo-192.png" alt="" width="72" height="72"></div>
-    </main>
+    <main class="main" id="main" tabindex="-1"></main>
     <aside class="preview" id="preview" aria-label="Live call sheet" hidden></aside>
   </div>
   <button type="button" class="fab" id="fab" hidden></button>

@@ -579,14 +579,14 @@ export class AiError extends Error {
 }
 
 export function aiErrorMessage(err) {
-  if (err && err.name === 'AbortError') return 'Groq took too long to answer.';
+  if (err && err.name === 'AbortError') return 'The AI took too long to answer.';
   const s = err && err.status;
-  if (s === 401 || s === 403) return 'Groq rejected the API key. Check it in AI helper.';
-  if (s === 429) return 'Groq’s rate limit was reached. Wait a minute and try again.';
-  if (s === 404 || (s === 400 && /model/i.test(err.detail || ''))) return 'That Groq model isn’t available. Pick another one in AI helper.';
-  if (s >= 500) return 'Groq is having trouble right now. Try again shortly.';
-  if (s === 0 || s == null) return err && err.detail === 'bad-json' ? 'Groq sent back something Evide couldn’t read.' : 'Couldn’t reach Groq. Check the internet connection.';
-  return `Groq couldn’t read the list (${s}).`;
+  if (s === 401 || s === 403) return 'The AI service isn’t set up correctly.';
+  if (s === 429) return 'The AI is busy. Wait a minute and try again.';
+  if (s === 404 || (s === 400 && /model/i.test(err.detail || ''))) return 'The AI model isn’t available right now.';
+  if (s >= 500) return 'The AI service is having trouble right now.';
+  if (s === 0 || s == null) return err && err.detail === 'bad-json' ? 'The AI sent back something Evide couldn’t read.' : 'Couldn’t reach the AI service.';
+  return `The AI couldn’t read the list (${s}).`;
 }
 
 function aiHeaders(key) {
