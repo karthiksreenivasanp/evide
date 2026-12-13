@@ -568,7 +568,7 @@ For each scene:
 - line: the line number it came from.
 - number: the scene number exactly as written (for example "18" or "18A"), or null.
 - time: the shooting time as 24-hour HH:mm, only when a clock time is written on that line ("8:30 AM" is "08:30", "2 PM" is "14:00", "14.30" is "14:30"). Words like morning, noon, evening or after lunch are not times: return null. Never guess a time.
-- description: the scene description copied word for word from the line, without the scene number and the time. Keep the original language, script and spelling.
+- description: the scene description copied word for word from the line, without the scene number, the time (with its രാവിലെ / പകൽ / രാത്രി word) and the INT/EXT, DAY/NIGHT heading. Keep the original language, script and spelling.
 - setting: INT, EXT or INT/EXT only if the line says so (int, ext, interior, exterior, inside, outside, അകത്ത്, പുറത്ത്), otherwise null.
 - story_time: DAY or NIGHT only if the line gives the story time (day, night, പകൽ, രാത്രി), otherwise null. "Night market" or "night bus" are names, not story time.
 - location: the set or place named on the line, copied as written, otherwise null.
@@ -639,6 +639,9 @@ export function matchCast(names, cast) {
  * Turn the model's JSON into rows, checking it against the pasted text:
  * a time is kept only if it is written on that line, and wording is kept only if it was copied, not rewritten.
  */
+const SETTING_HINT = /\b(?:int|ext|interior|exterior|inside|outside|indoors?|outdoors?)\b|അകത്ത്|പുറത്ത്|അകത്ത|പുറത്ത/i;
+const STORY_HINT = /\b(?:day|night|morning|evening|noon|afternoon|dawn|dusk|sunset|sunrise)\b|പകൽ|രാത്രി|രാവിലെ|ഉച്ച|വൈകുന്നേരം|വൈകിട്ട്|സന്ധ്യ|പുലർച്ച/i;
+
 export function rowsFromAi(result, text, cast = []) {
   const lines = aiLines(text);
   const items = new Map();
@@ -665,9 +668,10 @@ export function rowsFromAi(result, text, cast = []) {
     const times = allTimesInText(line);
     const time = isValidTime(it.time) && times.includes(it.time) ? it.time : (times[0] || '');
     const desc = trimmed(it.description, 600);
-    const description = desc && flat.includes(fold(desc)) ? desc : rule.description;
-    const setting = SETTINGS.includes(it.setting) ? it.setting : rule.setting;
-    const storyTime = STORY_TIMES.includes(it.story_time) ? it.story_time : rule.storyTime;
+    const description = desc && flat.includes(fold(desc)) ? (cleanAiDescription(desc) || rule.description) : rule.description;
+    // INT/EXT and DAY/NIGHT are kept only when the line has a word that says so; otherwise the model guessed.
+    const setting = SETTINGS.includes(it.setting) && SETTING_HINT.test(line) ? it.setting : rule.setting;
+    const storyTime = STORY_TIMES.includes(it.story_time) && STORY_HINT.test(line) ? it.story_time : rule.storyTime;
     const loc = trimmed(it.location, 160);
     const location = loc && flat.includes(fold(loc)) ? loc : '';
     const { ids, unknown } = matchCast(it.characters, cast);
@@ -677,6 +681,27 @@ export function rowsFromAi(result, text, cast = []) {
     if (!description) issues.push('No description found');
     return { line, number, time, description, setting, storyTime, location, castIds: ids, unknownCast: unknown, issues, ok: issues.length === 0, source: 'ai' };
   });
+}
+
+// A scene heading: INT/EXT (optionally with day/night), "interior, day" style, or DAY/NIGHT written in capitals.
+const HEAD_RE = '(?:(?:INT\\.?\\s*[/-]\\s*EXT|INT|EXT)\\b\\.?(?:[\\s,./–—-]*(?:[Dd]ay|[Nn]ight|DAY|NIGHT)\\b\\.?)?|(?:[Ii]nterior|[Ee]xterior|INTERIOR|EXTERIOR)[\\s,./–—-]+(?:[Dd]ay|[Nn]ight|DAY|NIGHT)\\b\\.?|(?:DAY|NIGHT)\\b\\.?)';
+const HEAD_END = new RegExp(`[\\s,;—–-]*${HEAD_RE}[\\s,;]*$`);
+const HEAD_START = new RegExp(`^[\\s,;.—–-]*${HEAD_RE}[\\s,;.:—–-]*`);
+/**
+ * The model sometimes copies the time or the INT/EXT, DAY/NIGHT heading into the description.
+ * Those already show as the time and the tags, so they come out of the description here.
+ * Words like "night market" or "at night" stay: only a heading at the very start or end is taken off.
+ */
+export function cleanAiDescription(desc) {
+  let t = String(desc || '');
+  for (let k = 0; k < 3; k++) {
+    const tm = findTimeInText(t);
+    if (!tm) break;
+    t = t.slice(0, tm.index).replace(/\b(?:at|by|from|around)\s*$/i, '') + ' ' + t.slice(tm.index + tm.length);
+  }
+  t = t.replace(/\s+([.,;:])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+  t = t.replace(HEAD_END, '').replace(HEAD_START, '');
+  return t.replace(/^[\s\-—–:.,;|)]+/, '').replace(/[\s\-—–:,;|(]+$/, '').trim();
 }
 
 export class AiError extends Error {

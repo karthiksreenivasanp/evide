@@ -218,6 +218,26 @@ test('lines the model left out fall back to the built-in reader', () => {
   assert.deepEqual([rows[0].source, rows[0].number, rows[0].time], ['rule', '7', '18:00']);
 });
 
+test('INT/EXT and DAY/NIGHT from the model are kept only when the line says so', () => {
+  const ai = { scenes: [
+    { line: 1, number: '31', time: null, description: 'ഷിബു ചായക്കടയിൽ', setting: 'EXT', story_time: 'DAY', location: null, characters: [] },
+    { line: 2, number: '32', time: null, description: 'ഷിബു ചായക്കടയുടെ പുറത്ത്', setting: 'EXT', story_time: 'NIGHT', location: null, characters: [] }], skipped: [] };
+  const rows = C.rowsFromAi(ai, 'സീൻ 31, ഷിബു ചായക്കടയിൽ\nസീൻ 32, രാത്രി, ഷിബു ചായക്കടയുടെ പുറത്ത്', []);
+  assert.deepEqual([rows[0].setting, rows[0].storyTime], ['', '']);
+  assert.deepEqual([rows[1].setting, rows[1].storyTime], ['EXT', 'NIGHT']);
+});
+
+test('time and heading copied into an AI description are taken out', () => {
+  const c = C.cleanAiDescription;
+  assert.equal(c('Jaison and Josemon test his strength on the mango tree. EXT, day.'), 'Jaison and Josemon test his strength on the mango tree.');
+  assert.equal(c('ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു. പകൽ 10.30'), 'ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു.');
+  assert.equal(c('Biji travel agency-il ticket book cheyyunnu. Interior, day 1 PM'), 'Biji travel agency-il ticket book cheyyunnu.');
+  assert.equal(c('INT/EXT DAY Jaison runs, 7:30 AM'), 'Jaison runs');
+  for (const keep of ['Night market crowd scatters', 'Usha waits at the bus stop at night', 'Interior design shop', 'Extra crowd gathers', 'Saajan and Jaison at the police station, after lunch']) assert.equal(c(keep), keep);
+  const rows = C.rowsFromAi({ scenes: [{ line: 1, number: '61', time: '07:15', description: 'Jaison climbs the mango tree. EXT, day. 7:15 AM', setting: 'EXT', story_time: 'DAY', location: null, characters: [] }], skipped: [] }, 'Sc 61 — Jaison climbs the mango tree. EXT, day. 7:15 AM', []);
+  assert.equal(rows[0].description, 'Jaison climbs the mango tree.');
+});
+
 test('cast matching handles Malayalam suffixes and English spellings', () => {
   const { ids, unknown } = C.matchCast(['ജോസ്മോനും', 'ജെയ്സണും', 'shibu', 'Pothan'], CAST);
   assert.deepEqual(ids, ['o', 'j', 's']);
@@ -229,7 +249,7 @@ const fakeFetch = (status, payload) => async () => ({ ok: status >= 200 && statu
 test('AI request returns checked rows from the model reply', async () => {
   const reply = { model: 'sarvam-105b', choices: [{ message: { content: JSON.stringify({ scenes: [{ line: 1, number: '7', time: '18:00', description: 'kitchen', setting: 'INT', story_time: null, location: null, characters: [] }], skipped: [] }) } }] };
   let sent;
-  const res = await C.requestAiScenes({ text: 'Scene 7 — kitchen 6 PM', key: 'test-key', fetchImpl: async (url, init) => { sent = { url, init }; return fakeFetch(200, reply)(); } });
+  const res = await C.requestAiScenes({ text: 'Scene 7 — inside the kitchen 6 PM', key: 'test-key', fetchImpl: async (url, init) => { sent = { url, init }; return fakeFetch(200, reply)(); } });
   assert.equal(sent.url, 'https://api.sarvam.ai/v1/chat/completions');
   assert.equal(sent.init.headers['api-subscription-key'], 'test-key');
   assert.equal(sent.init.headers.Authorization, undefined);
