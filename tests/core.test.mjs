@@ -38,15 +38,15 @@ test('blank required fields and bad times are rejected', () => {
 test('schedule merges crew call, artist calls, scenes and wrap in time order', () => {
   const st = C.demoState();
   const kinds = C.buildSchedule(st).map(e => `${e.kind}@${e.time}`);
-  assert.deepEqual(kinds, ['crew@06:00', 'cast@06:30', 'cast@07:00', 'scene@07:30', 'cast@09:30', 'scene@09:30', 'cast@10:00', 'scene@11:30', 'cast@12:30', 'scene@13:30', 'cast@14:30', 'scene@15:30', 'scene@18:00', 'wrap@19:30']);
+  assert.deepEqual(kinds, ['crew@06:00', 'cast@06:30', 'cast@07:00', 'shoot@07:30', 'scene@07:30', 'cast@09:30', 'scene@09:30', 'cast@10:00', 'scene@11:30', 'cast@12:30', 'scene@13:30', 'cast@14:30', 'scene@15:30', 'scene@18:00', 'wrap@19:30']);
 });
 
 test('filtering by one artist keeps only their call and their scenes', () => {
   const st = C.demoState();
   const shibu = st.cast.find(c => c.name === 'Guru Somasundaram');
   const evs = C.buildSchedule(st, { personId: shibu.id });
-  assert.deepEqual(evs.map(e => e.kind), ['crew', 'cast', 'scene', 'wrap']);
-  assert.equal(evs[2].scene.number, '31');
+  assert.deepEqual(evs.map(e => e.kind), ['crew', 'shoot', 'cast', 'scene', 'wrap']);
+  assert.equal(evs[3].scene.number, '31');
 });
 
 test('warns when an artist is called after their first scene', () => {

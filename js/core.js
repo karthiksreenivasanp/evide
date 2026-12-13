@@ -1,6 +1,8 @@
 // Evide core: pure logic with no DOM access, so it can be unit tested in Node.
 
 export const STORAGE_KEY = 'evide:v1';
+export const LIBRARY_KEY = 'evide:sheets:v2';
+export const MAX_SHEETS = 200;
 export const SCHEMA_VERSION = 1;
 export const SETTINGS = ['INT', 'EXT', 'INT/EXT'];
 export const STORY_TIMES = ['DAY', 'NIGHT'];
@@ -118,11 +120,40 @@ export function formatStamp(iso) {
 
 /* ---------- model ---------- */
 export function emptyDay() {
-  return { date: '', location: '', generalCall: '', title: '', dayNumber: '', wrapTime: '', notes: '', company: '', director: '' };
+  return {
+    date: '', location: '', generalCall: '', title: '', dayNumber: '', wrapTime: '', notes: '', company: '', director: '',
+    producer: '', firstAd: '', contact: '', totalDays: '', shootingCall: '', hospital: '', weather: '', sunrise: '', sunset: ''
+  };
 }
 
 export function emptyState() {
-  return { v: SCHEMA_VERSION, day: emptyDay(), scenes: [], cast: [] };
+  return { v: SCHEMA_VERSION, color: '', day: emptyDay(), scenes: [], cast: [] };
+}
+
+/** Page count in eighths, the way scripts are timed: "1", "3/8", "1 3/8". */
+const PAGES_RE = /^(?:(\d{1,2})(?:\s+([1-7])\/8)?|([1-7])\/8)$/;
+export function isValidPages(value) {
+  return PAGES_RE.test(String(value || '').trim());
+}
+export function pagesToNumber(value) {
+  const m = PAGES_RE.exec(String(value || '').trim());
+  if (!m) return 0;
+  if (m[3]) return Number(m[3]) / 8;
+  return Number(m[1]) + (m[2] ? Number(m[2]) / 8 : 0);
+}
+export function formatPages(total) {
+  const eighths = Math.round(total * 8);
+  const whole = Math.floor(eighths / 8), rest = eighths % 8;
+  if (!eighths) return '';
+  return whole && rest ? `${whole} ${rest}/8` : whole ? String(whole) : `${rest}/8`;
+}
+
+const HEX_RE = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i;
+export function normalizeColor(value) {
+  const m = HEX_RE.exec(String(value || '').trim());
+  if (!m) return '';
+  const h = m[1].length === 3 ? m[1].split('').map(c => c + c).join('') : m[1];
+  return '#' + h.toUpperCase();
 }
 
 function normScene(raw) {
@@ -136,6 +167,7 @@ function normScene(raw) {
     storyTime: STORY_TIMES.includes(raw.storyTime) ? raw.storyTime : '',
     location: trimmed(raw.location, 160),
     duration: Number.isFinite(Number(raw.duration)) && Number(raw.duration) > 0 ? Math.min(720, Math.round(Number(raw.duration))) : null,
+    pages: isValidPages(raw.pages) ? trimmed(raw.pages, 8).replace(/\s+/g, ' ') : '',
     castIds: Array.isArray(raw.castIds) ? raw.castIds.filter(x => typeof x === 'string').slice(0, 60) : [],
     notes: trimmed(raw.notes, 2000)
   };
@@ -149,7 +181,9 @@ function normCast(raw) {
     id: trimmed(raw.id, 80) || uid(),
     name: trimmed(raw.name, 120),
     character: trimmed(raw.character, 120),
-    callTime: isValidTime(raw.callTime) ? raw.callTime : ''
+    callTime: isValidTime(raw.callTime) ? raw.callTime : '',
+    makeup: isValidTime(raw.makeup) ? raw.makeup : '',
+    onSet: isValidTime(raw.onSet) ? raw.onSet : ''
   };
   if (!member.name && !member.character) return null;
   return member;
@@ -160,6 +194,7 @@ export function normalizeState(raw) {
   const state = emptyState();
   if (!raw || typeof raw !== 'object') return state;
   const d = raw.day && typeof raw.day === 'object' ? raw.day : {};
+  state.color = normalizeColor(raw.color);
   state.day = {
     date: isValidDate(d.date) ? d.date : '',
     location: trimmed(d.location, 160),
@@ -169,7 +204,16 @@ export function normalizeState(raw) {
     wrapTime: isValidTime(d.wrapTime) ? d.wrapTime : '',
     notes: trimmed(d.notes, 2000),
     company: trimmed(d.company, 120),
-    director: trimmed(d.director, 120)
+    director: trimmed(d.director, 120),
+    producer: trimmed(d.producer, 120),
+    firstAd: trimmed(d.firstAd, 120),
+    contact: trimmed(d.contact, 120),
+    totalDays: /^\d{1,3}$/.test(trimmed(d.totalDays)) ? trimmed(d.totalDays) : '',
+    shootingCall: isValidTime(d.shootingCall) ? d.shootingCall : '',
+    hospital: trimmed(d.hospital, 200),
+    weather: trimmed(d.weather, 80),
+    sunrise: isValidTime(d.sunrise) ? d.sunrise : '',
+    sunset: isValidTime(d.sunset) ? d.sunset : ''
   };
   const seen = new Set();
   state.cast = (Array.isArray(raw.cast) ? raw.cast : []).map(normCast).filter(Boolean).filter(c => (seen.has(c.id) ? false : seen.add(c.id)));
@@ -191,6 +235,14 @@ export function validateDay(day) {
   else if (!isValidTime(day.generalCall)) e.generalCall = 'Use a time like 06:00.';
   if (day.wrapTime && !isValidTime(day.wrapTime)) e.wrapTime = 'Use a time like 17:30.';
   if (day.wrapTime && isValidTime(day.generalCall) && toMinutes(day.wrapTime) <= toMinutes(day.generalCall)) e.wrapTime = 'Wrap must be after the general call.';
+  if (day.shootingCall && !isValidTime(day.shootingCall)) e.shootingCall = 'Use a time like 07:30.';
+  else if (day.shootingCall && isValidTime(day.generalCall) && toMinutes(day.shootingCall) < toMinutes(day.generalCall)) e.shootingCall = 'Shooting call can’t be before the general call.';
+  if (day.sunrise && !isValidTime(day.sunrise)) e.sunrise = 'Use a time like 06:24.';
+  if (day.sunset && !isValidTime(day.sunset)) e.sunset = 'Use a time like 18:05.';
+  if (isValidTime(day.sunrise) && isValidTime(day.sunset) && toMinutes(day.sunset) <= toMinutes(day.sunrise)) e.sunset = 'Sunset must be after sunrise.';
+  const total = trimmed(day.totalDays);
+  if (total && !/^\d{1,3}$/.test(total)) e.totalDays = 'Use a whole number, like 45.';
+  else if (total && /^\d+$/.test(trimmed(day.dayNumber)) && Number(day.dayNumber) > Number(total)) e.totalDays = `Day ${trimmed(day.dayNumber)} is past ${total} days.`;
   return e;
 }
 
@@ -202,6 +254,7 @@ export function validateScene(scene) {
   if (!scene.time) e.time = 'Set the shooting time.';
   else if (!isValidTime(scene.time)) e.time = 'Use a time like 08:30.';
   if (scene.duration != null && scene.duration !== '' && !(Number(scene.duration) > 0 && Number(scene.duration) <= 720)) e.duration = 'Use minutes between 1 and 720.';
+  if (scene.pages && !isValidPages(scene.pages)) e.pages = 'Write pages in eighths, like 1 3/8.';
   return e;
 }
 
@@ -211,6 +264,12 @@ export function validateCast(member) {
   if (!trimmed(member.character)) e.character = 'Add the character they play.';
   if (!member.callTime) e.callTime = 'Set their call time.';
   else if (!isValidTime(member.callTime)) e.callTime = 'Use a time like 06:30.';
+  for (const [k, label] of [['makeup', 'Hair and makeup'], ['onSet', 'On set']]) {
+    if (!member[k]) continue;
+    if (!isValidTime(member[k])) e[k] = 'Use a time like 07:15.';
+    else if (isValidTime(member.callTime) && toMinutes(member[k]) < toMinutes(member.callTime)) e[k] = `${label} can’t be before their call time.`;
+  }
+  if (!e.onSet && isValidTime(member.makeup) && isValidTime(member.onSet) && toMinutes(member.onSet) < toMinutes(member.makeup)) e.onSet = 'On set can’t be before hair and makeup.';
   return e;
 }
 
@@ -244,7 +303,12 @@ export function sortCast(cast) {
 }
 
 /* ---------- schedule ---------- */
-const KIND_ORDER = { crew: 0, cast: 1, scene: 2, wrap: 3 };
+const KIND_ORDER = { crew: 0, shoot: 1, cast: 2, scene: 3, wrap: 4 };
+
+/** Cast ID numbers, as printed on call sheets: the order artists were added to the sheet. */
+export function castNumbers(state) {
+  return new Map(state.cast.map((c, i) => [c.id, i + 1]));
+}
 
 export function castNames(state, ids) {
   const byId = new Map(state.cast.map(c => [c.id, c]));
@@ -259,6 +323,7 @@ export function buildSchedule(state, { personId = null } = {}) {
   const events = [];
   const { day } = state;
   if (isValidTime(day.generalCall)) events.push({ kind: 'crew', key: 'crew', time: day.generalCall });
+  if (isValidTime(day.shootingCall)) events.push({ kind: 'shoot', key: 'shoot', time: day.shootingCall });
   for (const c of state.cast) {
     if (!isValidTime(c.callTime)) continue;
     if (personId && c.id !== personId) continue;
@@ -382,7 +447,11 @@ export function parseSceneLine(line) {
   let text = original.replace(/^\s*(?:[-*•▪◦]+)\s*/, '');
   const issues = [];
   const time = findTimeInText(text);
-  if (time) text = text.slice(0, time.index) + ' ' + text.slice(time.index + time.length);
+  if (time) {
+    // "at 7:30 AM" leaves a dangling "at" behind; drop it with the time.
+    const before = text.slice(0, time.index).replace(/\b(?:at|by|from|around)\s*$/i, '');
+    text = before + ' ' + text.slice(time.index + time.length);
+  }
   let number = '';
   let m = new RegExp(`(^|[\\s(\\[])${SCENE_WORD}\\.?\\s*(?:no\\.?|#)?\\s*${NUM}\\b`, 'i').exec(text);
   if (m) {
@@ -405,6 +474,8 @@ export function parseSceneLine(line) {
   else if (caps) storyTime = caps[1];
   else if (ml) storyTime = ml[1] === 'പകൽ' ? 'DAY' : 'NIGHT';
   const description = text
+    // A heading written right after the number ("Sc 12 INT/EXT DAY …") is shown as tags, not repeated in the description.
+    .replace(/^[\s\-—–:.,;|)]*(?:(?:INT\.?\s*[/-]\s*EXT|INT|EXT)\b\.?[\s,./–—-]*)?(?:(?:DAY|NIGHT)\b\.?)?(?=\s|$)/, '')
     .replace(/\s+([.,;:])/g, '$1')
     .replace(/([.,;])(?:\s*\1)+/g, '$1')
     .replace(/^[\s\-—–:.,;|)]+/, '')
@@ -650,6 +721,284 @@ export function saveState(storage, state) {
   }
 }
 
+/* ---------- many call sheets (like notes) ---------- */
+export function emptyLibrary() {
+  return { v: 2, activeId: '', sheets: [] };
+}
+
+function normSheet(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const now = new Date().toISOString();
+  const okStamp = v => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : now);
+  return { id: trimmed(raw.id, 80) || uid(), createdAt: okStamp(raw.createdAt), updatedAt: okStamp(raw.updatedAt), state: normalizeState(raw.state) };
+}
+
+export function normalizeLibrary(raw) {
+  const lib = emptyLibrary();
+  if (!raw || typeof raw !== 'object') return lib;
+  const seen = new Set();
+  lib.sheets = (Array.isArray(raw.sheets) ? raw.sheets : []).map(normSheet).filter(Boolean)
+    .filter(x => (seen.has(x.id) ? false : seen.add(x.id))).slice(0, MAX_SHEETS);
+  lib.activeId = lib.sheets.some(x => x.id === raw.activeId) ? raw.activeId : (lib.sheets[0]?.id || '');
+  return lib;
+}
+
+/** Reads every sheet. A single-sheet save from an older Evide becomes the first sheet. */
+export function loadLibrary(storage) {
+  let raw = null;
+  try { raw = storage.getItem(LIBRARY_KEY); } catch { return { lib: emptyLibrary(), status: 'unavailable' }; }
+  if (raw != null) {
+    try {
+      const lib = normalizeLibrary(JSON.parse(raw));
+      return { lib, status: lib.sheets.length ? 'ok' : 'empty' };
+    } catch {
+      try { storage.setItem(`${LIBRARY_KEY}:corrupt-${Date.now()}`, raw); } catch { /* ignore */ }
+      return { lib: emptyLibrary(), status: 'corrupt' };
+    }
+  }
+  const old = loadState(storage);
+  if (old.status === 'ok') {
+    const lib = emptyLibrary();
+    const sheet = normSheet({ state: old.state });
+    lib.sheets = [sheet];
+    lib.activeId = sheet.id;
+    return { lib, status: 'migrated' };
+  }
+  return { lib: emptyLibrary(), status: old.status === 'corrupt' ? 'corrupt' : old.status === 'unavailable' ? 'unavailable' : 'empty' };
+}
+
+export function saveLibrary(storage, lib) {
+  try {
+    storage.setItem(LIBRARY_KEY, JSON.stringify({ v: 2, activeId: lib.activeId, sheets: lib.sheets.map(x => ({ ...x, state: { ...x.state, v: SCHEMA_VERSION } })) }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function activeSheet(lib) {
+  return lib.sheets.find(x => x.id === lib.activeId) || null;
+}
+
+/** Most recently edited first, like a notes app. */
+export function sortSheets(sheets) {
+  return stableSort(sheets, (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+const PRODUCTION_FIELDS = ['title', 'company', 'director', 'producer', 'firstAd', 'contact', 'totalDays'];
+
+/**
+ * A fresh sheet. With `from`, it keeps the production details, the colour and the cast list,
+ * and moves the day number on by one when it is a plain number. Date, calls and scenes start empty.
+ */
+export function newSheetState(from = null) {
+  const st = emptyState();
+  if (!from) return st;
+  for (const k of PRODUCTION_FIELDS) st.day[k] = from.day[k] || '';
+  st.color = from.color || '';
+  if (/^\d+$/.test(from.day.dayNumber)) st.day.dayNumber = String(Number(from.day.dayNumber) + 1).padStart(from.day.dayNumber.length, '0');
+  st.cast = from.cast.map(c => ({ id: uid(), name: c.name, character: c.character, callTime: '', makeup: '', onSet: '' }));
+  return normalizeState(st);
+}
+
+/** An exact copy with new ids, so the two sheets never share scenes or cast. */
+export function copySheetState(from) {
+  const map = new Map(from.cast.map(c => [c.id, uid()]));
+  return normalizeState({
+    color: from.color,
+    day: { ...from.day },
+    cast: from.cast.map(c => ({ ...c, id: map.get(c.id) })),
+    scenes: from.scenes.map(x => ({ ...x, id: uid(), castIds: x.castIds.map(id => map.get(id)).filter(Boolean) }))
+  });
+}
+
+/* ---------- sheet colour ---------- */
+export const SHEET_COLORS = [
+  { hex: '#B4461A', name: 'Burnt orange' },
+  { hex: '#B42345', name: 'Crimson' },
+  { hex: '#7B3F8C', name: 'Plum' },
+  { hex: '#3949AB', name: 'Indigo' },
+  { hex: '#0F6E80', name: 'Teal' },
+  { hex: '#2E7D4F', name: 'Forest' },
+  { hex: '#86650A', name: 'Turmeric' },
+  { hex: '#3F4650', name: 'Graphite' }
+];
+export const DEFAULT_COLOR = SHEET_COLORS[0].hex;
+
+function hexToRgb(hex) {
+  const h = normalizeColor(hex).slice(1);
+  return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
+}
+function rgbToHex(rgb) {
+  return '#' + rgb.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+function rgbToHsl([r, g, b]) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+function hslToRgb([h, s, l]) {
+  const k = n => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return [f(0) * 255, f(8) * 255, f(4) * 255];
+}
+function luminance(rgb) {
+  const [r, g, b] = rgb.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+export function contrastRatio(a, b) {
+  const [l1, l2] = [luminance(hexToRgb(a)), luminance(hexToRgb(b))].sort((x, y) => y - x);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+const mix = (rgb, other, t) => rgb.map((v, i) => v * t + other[i] * (1 - t));
+
+/**
+ * Shades for one sheet colour. The main shade is darkened until white text on it reads at 4.6:1 or better,
+ * so any colour a user picks keeps buttons and the header card readable.
+ */
+export function accentPalette(input) {
+  const base = normalizeColor(input) || DEFAULT_COLOR;
+  let [h, s, l] = rgbToHsl(hexToRgb(base));
+  let main = rgbToHex(hslToRgb([h, s, l]));
+  for (let i = 0; i < 60 && contrastRatio(main, '#FFFFFF') < 4.6; i++) { l = Math.max(0, l - 0.01); main = rgbToHex(hslToRgb([h, s, l])); }
+  const shade = dl => rgbToHex(hslToRgb([h, s, Math.max(0.04, Math.min(0.92, l + dl))]));
+  const rgb = hexToRgb(main);
+  const white = [255, 255, 255];
+  return {
+    base,
+    '--brand-800': shade(-0.14),
+    '--brand-700': shade(-0.07),
+    '--brand-600': main,
+    '--brand-500': shade(0.07),
+    '--brand-400': shade(0.15),
+    '--brand-100': rgbToHex(mix(rgb, white, 0.13)),
+    '--brand-50': rgbToHex(mix(rgb, white, 0.06))
+  };
+}
+
+/* ---------- voice: spoken scene lists ---------- */
+const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const W_UNIT = `(?:${UNITS.join('|')})`;
+const W_TENS = `(?:${TENS.filter(Boolean).join('|')})`;
+const W_SMALL = `(?:${W_TENS}(?:[\\s-]+(?:${UNITS.slice(1, 10).join('|')}))?|${W_UNIT}|\\d{1,2})`;
+const W_NUM = `(?:(?:${W_UNIT}|a|\\d)\\s+hundred(?:\\s+(?:and\\s+)?${W_SMALL})?|${W_SMALL})`;
+// Minutes as spoken after an hour: "thirty", "forty five", "oh five", "15". A lone "two" is not minutes.
+const W_MIN = `(?:oh\\s+${W_UNIT}|${W_TENS}(?:[\\s-]+(?:${UNITS.slice(1, 10).join('|')}))?|${UNITS.slice(10).join('|')}|\\d{2})`;
+
+function wordsToNumber(phrase) {
+  const p = String(phrase).toLowerCase().trim();
+  if (/^\d+$/.test(p)) return Number(p);
+  let total = 0, cur = 0;
+  for (const w of p.split(/[\s-]+/)) {
+    if (w === 'and') continue;
+    if (w === 'a') { cur = 1; continue; }
+    if (/^\d+$/.test(w)) { cur += Number(w); continue; }
+    const u = UNITS.indexOf(w);
+    if (u >= 0) { cur += u; continue; }
+    const t = TENS.indexOf(w);
+    if (t >= 2) { cur += t * 10; continue; }
+    if (w === 'hundred') { cur = (cur || 1) * 100; continue; }
+    return NaN;
+  }
+  return total + cur;
+}
+
+/**
+ * Turns dictated words into the shorthand a scene list uses, so the same reader can work on speech:
+ * "scene twenty three interior day at seven thirty a m" becomes "Scene 23 INT DAY at 7:30 AM".
+ * Only scene numbers and times are rewritten; everything else stays as spoken.
+ */
+export function normalizeSpoken(text) {
+  let s = String(text || '');
+  const ampm = '(a\\.?\\s?m\\.?|p\\.?\\s?m\\.?)';
+  const pmText = v => (/^p/i.test(v) ? 'PM' : 'AM');
+  s = s.replace(/\b(?:new|next)\s+line\b[.,]?/gi, '\n');
+  // scene numbers
+  s = s.replace(new RegExp(`\\b(scene|seen|sc)\\.?\\s+(?:number\\s+|no\\.?\\s+)?(${W_NUM})(?:\\s?([a-d])\\b(?!\\s*\\.?\\s?m\\b))?`, 'gi'), (m, word, num, letter) => {
+    const n = wordsToNumber(num);
+    return Number.isFinite(n) && n > 0 && n < 1000 ? `Scene ${n}${letter ? letter.toUpperCase() : ''}` : m;
+  });
+  // half past seven, quarter past eight, quarter to nine
+  s = s.replace(new RegExp(`\\b(half|quarter)\\s+(past|to)\\s+(${W_SMALL})(?:\\s+${ampm})?`, 'gi'), (m, part, dir, num, ap) => {
+    let h = wordsToNumber(num);
+    if (!(h >= 1 && h <= 12)) return m;
+    let min = part.toLowerCase() === 'half' ? 30 : 15;
+    if (dir.toLowerCase() === 'to') { min = 60 - min; h = h === 1 ? 12 : h - 1; }
+    return `${h}:${String(min).padStart(2, '0')}${ap ? ' ' + pmText(ap) : ''}`;
+  });
+  // seven thirty a m / 7 30 pm / ten o'clock / seven a.m.
+  s = s.replace(new RegExp(`(?<!Scene )\\b(${W_SMALL})(?:\\s+(${W_MIN}))?\\s*(?:o'?\\s?clock\\s*)?${ampm}(?![a-z])`, 'gi'), (m, hw, mw, ap) => {
+    const h = wordsToNumber(hw);
+    const min = mw ? wordsToNumber(String(mw).replace(/^oh\s+/i, '')) : 0;
+    if (!(h >= 1 && h <= 12) || !(min >= 0 && min <= 59)) return m;
+    return `${h}:${String(min).padStart(2, '0')} ${pmText(ap)}`;
+  });
+  s = s.replace(new RegExp(`\\b(${W_SMALL})\\s+o'?\\s?clock\\b`, 'gi'), (m, hw) => {
+    const h = wordsToNumber(hw);
+    return h >= 0 && h <= 23 ? `${h}:00` : m;
+  });
+  // "at seven thirty", "from 14 30"
+  s = s.replace(new RegExp(`\\b(at|by|from|around|till|until)\\s+(${W_SMALL})\\s+(${W_MIN})\\b(?!:)`, 'gi'), (m, pre, hw, mw) => {
+    const h = wordsToNumber(hw), min = wordsToNumber(String(mw).replace(/^oh\s+/i, ''));
+    if (!(h >= 0 && h <= 23) || !(min >= 0 && min <= 59)) return m;
+    return `${pre} ${h}:${String(min).padStart(2, '0')}`;
+  });
+  // scene headings
+  s = s.replace(/\binterior\s*(?:\/|or|and|slash)?\s*exterior\b/gi, 'INT/EXT')
+    .replace(/\binterior\b/gi, 'INT').replace(/\bexterior\b/gi, 'EXT')
+    .replace(/\b(INT\/EXT|INT|EXT)\b[\s,]+(day|night)\b/g, (m, a, b) => `${a} ${b.toUpperCase()}`);
+  return s.split('\n').map(l => l.replace(/[ \t]{2,}/g, ' ').trim()).filter(Boolean).join('\n');
+}
+
+/* ---------- smart order ---------- */
+/**
+ * Proposes times for scenes that have none, the way an AD blocks a day: day exteriors first while the light lasts,
+ * scenes at the same set kept together to avoid company moves, night scenes last and not before sunset.
+ * Scenes that already have a time keep it; proposed scenes are fitted around them.
+ * Length: the scene's own minutes, else its pages at about an hour a page, else `minutes`.
+ */
+export function planTimes(rows, { start, minutes = 60, sunset = '' } = {}) {
+  if (!isValidTime(start)) return [];
+  const len = r => (r.duration > 0 ? r.duration : pagesToNumber(r.pages) ? Math.max(15, Math.round(pagesToNumber(r.pages) * 60 / 5) * 5) : minutes);
+  const fixed = rows.map((r, i) => ({ r, i })).filter(x => isValidTime(x.r.time)).map(x => ({ from: toMinutes(x.r.time), to: toMinutes(x.r.time) + len(x.r) }));
+  const todo = rows.map((r, i) => ({ r, i })).filter(x => !isValidTime(x.r.time));
+  const locKey = r => trimmed(r.location).toLowerCase();
+  const firstAt = new Map();
+  todo.forEach((x, k) => { const key = locKey(x.r); if (!firstAt.has(key)) firstAt.set(key, k); });
+  const extAt = new Map();
+  todo.forEach(x => { const key = locKey(x.r); if (x.r.setting === 'EXT' && x.r.storyTime !== 'NIGHT') extAt.set(key, true); });
+  const settingRank = st => (st === 'EXT' ? 0 : st === 'INT/EXT' ? 1 : st === 'INT' ? 2 : 1);
+  const ordered = stableSort(todo, (a, b) =>
+    (a.r.storyTime === 'NIGHT') - (b.r.storyTime === 'NIGHT') ||
+    (extAt.get(locKey(b.r)) ? 1 : 0) - (extAt.get(locKey(a.r)) ? 1 : 0) ||
+    firstAt.get(locKey(a.r)) - firstAt.get(locKey(b.r)) ||
+    settingRank(a.r.setting) - settingRank(b.r.setting));
+  let cursor = toMinutes(start);
+  const out = [];
+  for (const x of ordered) {
+    if (x.r.storyTime === 'NIGHT' && isValidTime(sunset)) cursor = Math.max(cursor, toMinutes(sunset));
+    const d = len(x.r);
+    let moved = true;
+    while (moved) {
+      moved = false;
+      for (const f of fixed) if (cursor < f.to && cursor + d > f.from) { cursor = f.to; moved = true; }
+    }
+    cursor = Math.ceil(cursor / 5) * 5;
+    if (cursor + d > 24 * 60) break;
+    out.push({ index: x.i, time: fromMinutes(cursor), minutes: d });
+    fixed.push({ from: cursor, to: cursor + d });
+    cursor += d;
+  }
+  return out;
+}
+
 /* ---------- share links ---------- */
 function bytesToB64url(bytes) {
   let bin = '';
@@ -678,19 +1027,26 @@ export function sharePayload(state, { includeNotes = false, now = new Date() } =
   return {
     v: 1,
     g: now.toISOString(),
-    d: [d.date, d.location, d.generalCall, d.title, d.dayNumber, d.wrapTime, d.notes, d.company, d.director],
-    c: state.cast.map(c => [c.name, c.character, c.callTime]),
-    s: state.scenes.map(s => [s.number, s.description, s.time, s.setting, s.storyTime, s.location, s.castIds.map(id => idx.get(id)).filter(i => i != null), s.duration || 0, includeNotes ? s.notes : ''])
+    k: state.color || '',
+    d: [d.date, d.location, d.generalCall, d.title, d.dayNumber, d.wrapTime, d.notes, d.company, d.director,
+      d.producer, d.firstAd, d.contact, d.totalDays, d.shootingCall, d.hospital, d.weather, d.sunrise, d.sunset],
+    c: state.cast.map(c => [c.name, c.character, c.callTime, c.makeup, c.onSet]),
+    s: state.scenes.map(s => [s.number, s.description, s.time, s.setting, s.storyTime, s.location, s.castIds.map(id => idx.get(id)).filter(i => i != null), s.duration || 0, includeNotes ? s.notes : '', s.pages])
   };
 }
 
 export function stateFromPayload(p) {
   if (!p || p.v !== 1 || !Array.isArray(p.d) || !Array.isArray(p.c) || !Array.isArray(p.s)) throw new Error('bad-shape');
-  const cast = p.c.map((r, i) => ({ id: 'c' + i, name: r[0], character: r[1], callTime: r[2] }));
+  const cast = p.c.map((r, i) => ({ id: 'c' + i, name: r[0], character: r[1], callTime: r[2], makeup: r[3], onSet: r[4] }));
+  const d = p.d;
   const raw = {
-    day: { date: p.d[0], location: p.d[1], generalCall: p.d[2], title: p.d[3], dayNumber: p.d[4], wrapTime: p.d[5], notes: p.d[6], company: p.d[7], director: p.d[8] },
+    color: p.k,
+    day: {
+      date: d[0], location: d[1], generalCall: d[2], title: d[3], dayNumber: d[4], wrapTime: d[5], notes: d[6], company: d[7], director: d[8],
+      producer: d[9], firstAd: d[10], contact: d[11], totalDays: d[12], shootingCall: d[13], hospital: d[14], weather: d[15], sunrise: d[16], sunset: d[17]
+    },
     cast,
-    scenes: p.s.map((r, i) => ({ id: 's' + i, number: r[0], description: r[1], time: r[2], setting: r[3], storyTime: r[4], location: r[5], castIds: (Array.isArray(r[6]) ? r[6] : []).map(n => 'c' + n), duration: r[7] || null, notes: r[8] || '' }))
+    scenes: p.s.map((r, i) => ({ id: 's' + i, number: r[0], description: r[1], time: r[2], setting: r[3], storyTime: r[4], location: r[5], castIds: (Array.isArray(r[6]) ? r[6] : []).map(n => 'c' + n), duration: r[7] || null, notes: r[8] || '', pages: r[9] || '' }))
   };
   return { state: normalizeState(raw), generatedAt: typeof p.g === 'string' ? p.g : null };
 }
@@ -753,6 +1109,8 @@ export function demoState() {
       wrapTime: '19:30',
       company: 'Weekend Blockbusters',
       director: 'Basil Joseph',
+      producer: 'Sophia Paul',
+      shootingCall: '07:30',
       notes: `Unit base at the junction set. Keep Jaison’s shirt and mundu from Sc 12 for Sc 23 and Sc 40. Generator and lighting check for the carnival at 17:00.\n\n${DEMO_NOTE}`
     },
     cast: [

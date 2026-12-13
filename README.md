@@ -5,25 +5,33 @@ A small call sheet app for Malayalam film shoots. *Evide* means “where” in M
 - **Live app:** https://www.karthiksreenivasanp.social/evide/ (no sign-in; https://karthiksreenivasanp.github.io/evide/ redirects there)
 - **Design:** [Figma file](https://www.figma.com/design/Gdisv5pXUYCXuALdne6pac): color variables, text styles, components, phone and laptop screens
 
-| Launch | Call sheet | Day view | Edit scene | AI scene reader |
+| Launch | Call sheet | All call sheets | Speak a scene list | AI scene reader |
 |---|---|---|---|---|
-| ![Launch: എവിടെ written stroke by stroke](docs/screenshots/0-phone-launch.png) | ![Call sheet on a phone](docs/screenshots/1-phone-call-sheet.png) | ![Day view](docs/screenshots/2-phone-day-view.png) | ![Edit scene](docs/screenshots/3-phone-edit-scene.png) | ![AI scene reader](docs/screenshots/4-phone-ai-reader.png) |
+| ![Launch: the hand and എവിടെ written stroke by stroke](docs/screenshots/0-phone-launch.png) | ![Call sheet on a phone](docs/screenshots/1-phone-call-sheet.png) | ![Many call sheets, like notes](docs/screenshots/6-phone-call-sheets.png) | ![Voice input with smart order](docs/screenshots/7-phone-voice-plan.png) | ![AI scene reader](docs/screenshots/4-phone-ai-reader.png) |
 
 ![Laptop: editor with the live call sheet](docs/screenshots/5-laptop-editor-live-sheet.png)
+
+Printed or saved as PDF, a sheet uses the standard call sheet layout: [sample PDF](docs/sample-call-sheet.pdf).
+
+![Printed call sheet, page 1](docs/screenshots/8-print-a4.png)
 
 ## What it does
 
 | Part | What you can do |
 |---|---|
-| **Shoot day** | Date, base location and general call (required), plus production title, company, director, day number, expected wrap and notes for the unit. A readiness card shows what is still missing. |
-| **Scenes** | Add, edit and delete scenes: number (text, so `18A` works), one-line description, shooting time. Optional: INT/EXT, DAY/NIGHT, set or location, duration, cast in the scene, preparation notes. Always sorted by shooting time. |
-| **Cast** | Add, edit and delete artists: name, character, call time, and which scenes they are in. Warns when an artist is called after their first scene starts. |
-| **Call sheet** | One time-ordered schedule: crew call, artist calls, scenes, wrap. Switch between a list and a day view (calendar grid). Tap an artist to see only their day. |
-| **Paste a scene list** | Paste a one-line order (Malayalam, English or Manglish) into a chat-style reader. AI picks out scene number, time, INT/EXT, DAY/NIGHT, set and characters, and matches characters to your cast, including Malayalam forms like ജോസ്മോനും. Nothing is added until you confirm. |
+| **Call sheets** | Keep as many call sheets as you need, like notes: last edited first, search by title, day, date or place, open, duplicate, start the next day (keeps production, colour and cast names), delete with undo. On a laptop the sidebar lists them; on a phone the top-left button opens the list. |
+| **Sheet colour** | Each sheet has its own colour: eight presets or any colour from the picker. Light picks are deepened until white text reads at 4.6:1. The colour carries into share links and print. |
+| **Shoot day** | Grouped like a call sheet. Production: title, company, director, producer, 1st AD, contact. Shoot day: day number, total days, date. Calls: general call, shooting call, expected wrap. Location and safety: base location, nearest hospital, weather, sunrise, sunset. Notes. Only date, base location and general call are required; a readiness card shows what is missing. |
+| **Scenes** | Add, edit and delete scenes: number (text, so `18A` works), one-line description, shooting time. Optional: INT/EXT, DAY/NIGHT, set or location, page count in eighths, minutes, cast in the scene, preparation notes. Always sorted by shooting time. |
+| **Cast** | Add, edit and delete artists: name, character, call time, optional hair and makeup and on-set times, and which scenes they are in. Warns when an artist is called after their first scene starts. |
+| **Call sheet** | One time-ordered schedule: crew call, shooting call, artist calls, scenes, wrap. Switch between a list and a day view (calendar grid). Tap an artist to see only their day. |
+| **Paste or speak a scene list** | Paste a one-line order (Malayalam, English or Manglish), or tap the mic and say each scene in English or Malayalam. Spoken numbers and times become shorthand (“scene twenty three exterior day at seven thirty a m” → `Scene 23 EXT DAY at 7:30 AM`). AI picks out scene number, time, INT/EXT, DAY/NIGHT, set and characters and matches characters to your cast. Scenes without a time can be given a proposed shooting order: day exteriors first, the same set kept together, night scenes last and after sunset, fitted around scenes that already have times. Every proposed time is marked and nothing is added until you confirm. |
 | **Share** | Read-only link (WhatsApp, copy, or the phone’s share menu). The sheet travels inside the link itself, so no server or account is involved. Preparation notes are left out unless you switch them on. |
-| **Print** | Clean paper copy or PDF through the browser’s print dialog. |
+| **Print** | The industry call sheet layout on A4 (Letter works too): production block, general crew call, day X of Y, date, shooting call, wrap, sunrise, sunset, weather; unit base and nearest hospital; shooting schedule table (time, scene, set and description, I/E, D/N, pages, cast IDs, location, total pages); cast table (ID, artist, character, call, H/MU, on set, scenes); department notes; page numbers. Blank fields print as a dash rather than a guess. |
 
-Everything saves automatically in the browser (`localStorage`). Deletes, clears and imports can be undone from the toast.
+Everything saves automatically in the browser (`localStorage`, key `evide:sheets:v2`; a single sheet from an older version is moved in on first open). Deletes, clears, new sheets and imports can be undone from the toast.
+
+**Icon.** The hand was cut out of the logo with Canva’s background remover, and the favicon and home-screen icon were designed in Canva (the hand on the sheet orange), then exported to `assets/img/`. The cut-out hand appears only in the launch animation.
 
 **Motion.** Opening the link plays a short launch: the app icon appears on the parchment colour, എവിടെ is written stroke by stroke in the Manjari letterforms, then the cover lifts away and the cards drop into place with a small swing. The icon is shown only here; the app itself uses a plain top bar and sidebar. Every card behaves like a badge hanging from its top edge: it tilts toward the pointer, follows a drag and swings back on springs (`js/motion.js`). A tap still opens the card; a drag does not. Reduced-motion settings turn all of this off.
 
@@ -59,11 +67,11 @@ Any static file server works; ES modules need `http://`, not `file://`.
 ## Tests
 
 ```bash
-npm test                          # 26 unit tests: core logic, AI reply checks, proxy worker (Node 20+)
+npm test                          # 38 unit tests: core logic, many sheets, colour, voice text, smart order, AI reply checks, proxy worker (Node 20+)
 python3 tests/e2e.py http://localhost:8080/   # browser walkthrough of every option (needs Playwright)
 ```
 
-The unit tests cover time formatting (12 AM / 12 PM), sorting, validation, the schedule merge and per-artist filter, late-call warnings, the paste parser, the AI request and reply checks (invented times dropped, rewritten text replaced, Malayalam name matching, error messages), share link encoding, Malayalam round trips through storage, recovery from corrupt saved data, and the proxy worker. The browser test runs every feature at 390 px and 1440 px, including the AI reader against a mocked Groq API, and checks layout and horizontal overflow at 360, 430, 768, 1024, 1280 and 1920 px.
+The unit tests cover time formatting (12 AM / 12 PM), sorting, validation, the schedule merge and per-artist filter, late-call warnings, the paste parser, the AI request and reply checks (invented times dropped, rewritten text replaced, Malayalam name matching, error messages), share link encoding, Malayalam round trips through storage, recovery from corrupt saved data, and the proxy worker. The browser test runs every feature at 390 px and 1440 px, including many sheets, sheet colour, the printed layout, voice input (with a stand-in speech recogniser), smart order, and the AI reader against a mocked Groq API, and checks layout and horizontal overflow at 360, 430, 768, 1024, 1280 and 1920 px.
 
 ## Deploy
 
@@ -84,7 +92,7 @@ assets/               app icons, Bricolage Grotesque and Manjari font files
 tests/                unit tests (node:test), browser test (Playwright), live Groq check
 ```
 
-Routing uses the URL hash (`#/day`, `#/scenes`, `#/cast`, `#/sheet`, `#/s/<link>` for shared sheets), so it works on GitHub Pages without server rules.
+Routing uses the URL hash (`#/sheets`, `#/day`, `#/scenes`, `#/cast`, `#/sheet`, `#/s/<link>` for shared sheets), so it works on GitHub Pages without server rules.
 
 ## Design
 
@@ -92,7 +100,9 @@ Colors come from the logo: the parchment (`#FCEFD9`) and the hand’s burnt oran
 
 ## Notes and limits
 
-- One shoot day per device. Multiple days, collaboration and live sync are not built.
+- Sheets live in one browser. Collaboration and live sync between devices are not built; share links carry a copy.
+- Voice input uses the browser’s speech recognition (Chrome, Edge, Safari). It needs a connection and the microphone permission; where it is missing, the phone keyboard’s mic still works.
+- Weather, sunrise, sunset and the nearest hospital are typed in by you; Evide does not look them up.
 - Share links are snapshots. Change the sheet and you need to send a new link.
 - Encoding is not encryption: anyone with a link can read it.
 - The AI reader needs the two repository secrets above; without them it reads only scene numbers and times.

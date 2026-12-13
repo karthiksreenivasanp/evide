@@ -30,8 +30,9 @@ function safeStorage() {
 /* ============ app state ============ */
 const { store, persistent } = safeStorage();
 const UI_KEY = 'evide:ui';
-let loaded = C.loadState(store);
-let state = loaded.state;
+const loaded = C.loadLibrary(store);
+let lib = loaded.lib;
+let state = C.activeSheet(lib)?.state || C.emptyState();
 let ui = (() => { try { return { view: 'list', ...JSON.parse(store.getItem(UI_KEY) || '{}') }; } catch { return { view: 'list' }; } })();
 // The AI key never reaches the browser: requests go to a small server that holds it (see worker/).
 const aiEndpoint = () => String(CONFIG.aiEndpoint || '').replace(/\/+$/, '');
@@ -51,15 +52,33 @@ const NAV = [
   { id: 'cast', label: 'Cast', ml: 'അഭിനേതാക്കൾ', icon: 'users-round', count: () => state.cast.length },
   { id: 'sheet', label: 'Call sheet', short: 'Sheet', ml: 'കോൾ ഷീറ്റ്', icon: 'scroll-text' }
 ];
-const ROUTE_NAMES = NAV.map(n => n.id);
+const ROUTE_NAMES = [...NAV.map(n => n.id), 'sheets'];
 
 function saveUi() { try { store.setItem(UI_KEY, JSON.stringify(ui)); } catch { /* ignore */ } }
+
+/** The open sheet always lives in the library; the first save creates it. */
+function syncActive() {
+  let sh = C.activeSheet(lib);
+  if (!sh) {
+    const now = new Date().toISOString();
+    sh = { id: C.uid(), createdAt: now, updatedAt: now, state };
+    lib.sheets.push(sh);
+    lib.activeId = sh.id;
+  }
+  sh.state = state;
+  return sh;
+}
+function writeLibrary({ touch = true } = {}) {
+  const sh = syncActive();
+  if (touch) sh.updatedAt = new Date().toISOString();
+  return C.saveLibrary(store, lib);
+}
 
 function persist(debounce = false) {
   clearTimeout(saveTimer);
   const run = () => {
     saveTimer = null;
-    const ok = C.saveState(store, state);
+    const ok = writeLibrary();
     saveFailed = !ok;
     lastSaved = new Date();
     renderSaveStatus(true);
@@ -67,7 +86,7 @@ function persist(debounce = false) {
   };
   if (debounce) saveTimer = setTimeout(run, 350); else run();
 }
-function flushSave() { if (saveTimer) { clearTimeout(saveTimer); C.saveState(store, state); saveTimer = null; } }
+function flushSave() { if (saveTimer) { clearTimeout(saveTimer); writeLibrary(); saveTimer = null; } }
 
 /**
  * Apply a change, save it, and redraw. Lists animate to their new order (FLIP).
@@ -162,6 +181,7 @@ let pendingDemo = false;
 function useDemoOnce() {
   if (!pendingDemo) return;
   pendingDemo = false;
+  if (lib.sheets.length) return;
   state = C.demoState();
   persist();
 }
@@ -199,9 +219,18 @@ async function loadShared(token) {
   }
 }
 
+/* ============ sheet colour ============ */
+function applyColor(st) {
+  const pal = C.accentPalette(st?.color || C.DEFAULT_COLOR);
+  const root = document.documentElement.style;
+  for (const [k, v] of Object.entries(pal)) if (k.startsWith('--')) root.setProperty(k, v);
+}
+const sheetHex = st => C.accentPalette(st?.color || C.DEFAULT_COLOR)['--brand-600'];
+
 /* ============ render: chrome ============ */
 function renderAll() {
   const isShared = route.name === 'shared';
+  applyColor(isShared && shared?.state ? shared.state : state);
   document.body.classList.toggle('is-shared', isShared);
   document.body.dataset.route = route.name;
   renderChrome();
@@ -213,7 +242,7 @@ function renderAll() {
 function titleFor() {
   const st = route.name === 'shared' && shared?.state ? shared.state : state;
   const t = C.splitTitle(st.day.title).main;
-  const base = route.name === 'shared' ? 'Shared call sheet' : (NAV.find(n => n.id === route.name)?.label || 'Evide');
+  const base = route.name === 'shared' ? 'Shared call sheet' : route.name === 'sheets' ? 'All call sheets' : (NAV.find(n => n.id === route.name)?.label || 'Evide');
   return `${t ? t + ' · ' : ''}${base} · Evide`;
 }
 
@@ -231,8 +260,18 @@ function titleBlock(st, cls) {
 
 function renderChrome() {
   const isShared = route.name === 'shared';
+  const recent = C.sortSheets(lib.sheets.length ? lib.sheets : [{ id: '', state, updatedAt: '' }]);
+  const shown = recent.slice(0, 6);
+  if (lib.activeId && !shown.some(x => x.id === lib.activeId)) shown[shown.length - 1] = recent.find(x => x.id === lib.activeId);
   $('#sidebar').innerHTML = isShared ? '' : `
-    <a class="side-brand" href="#/day" aria-label="Edit the shoot day">${titleBlock(state, 'side-title')}</a>
+    <div class="side-head"><a class="side-h" href="#/sheets" ${route.name === 'sheets' ? 'aria-current="page"' : ''}>Call sheets<span class="count">${lib.sheets.length || 1}</span></a>
+      <button type="button" class="icon-btn icon-btn-sm" data-action="new-sheet" aria-label="New call sheet">${icon('plus', 18)}</button></div>
+    <nav class="side-sheets" aria-label="Call sheets">
+      ${shown.map(x => `<button type="button" class="side-sheet ${x.id === lib.activeId || !x.id ? 'is-active' : ''}" data-action="open-sheet" data-id="${esc(x.id)}" style="--c:${sheetHex(x.state)}" ${x.id === lib.activeId ? 'aria-current="true"' : ''}>
+        <span class="side-dot" aria-hidden="true"></span>${titleBlock(x.state, 'side-title')}</button>`).join('')}
+      ${recent.length > shown.length ? `<a class="side-all" href="#/sheets">See all ${recent.length}</a>` : ''}
+    </nav>
+    <hr class="side-rule">
     <nav class="side-nav" aria-label="Sections">
       ${NAV.map(n => `<a href="#/${n.id}" class="nav-item ${route.name === n.id ? 'is-active' : ''}" ${route.name === n.id ? 'aria-current="page"' : ''}>
         ${icon(n.icon, 18)}<span class="nav-label">${n.label}</span>${n.count ? `<span class="count">${n.count()}</span>` : ''}</a>`).join('')}
@@ -248,10 +287,14 @@ function renderChrome() {
 
   const tbState = isShared && shared?.state ? shared.state : state;
   const page = NAV.find(n => n.id === route.name);
-  const barTitle = route.name === 'sheet' || isShared ? titleBlock(tbState, 'tb-title') : `<span class="tb-title"><span class="pt-main">${page ? (page.id === 'day' ? 'Shoot day' : page.label) : ''}</span></span>`;
+  const barTitle = route.name === 'sheet' || isShared ? titleBlock(tbState, 'tb-title') : `<span class="tb-title"><span class="pt-main">${route.name === 'sheets' ? 'Call sheets' : page ? (page.id === 'day' ? 'Shoot day' : page.label) : ''}</span></span>`;
+  const sheetsBtn = `<a class="icon-btn tb-sheets" href="#/sheets" aria-label="All call sheets">${icon('files', 20)}<span class="tb-count">${lib.sheets.length || 1}</span></a>`;
   $('#topbar').innerHTML = isShared ? `
     ${barTitle}
-    <button type="button" class="icon-btn" data-action="print" aria-label="Print or save PDF">${icon('printer', 20)}</button>` : `
+    <button type="button" class="icon-btn" data-action="print" aria-label="Print or save PDF">${icon('printer', 20)}</button>` : route.name === 'sheets' ? `
+    ${barTitle}
+    <button type="button" class="icon-btn" data-action="more" aria-label="More options">${icon('ellipsis', 20)}</button>` : `
+    ${sheetsBtn}
     ${barTitle}
     <span class="save-pill" id="save-status-top" aria-live="polite"></span>
     <button type="button" class="icon-btn" data-action="share" aria-label="Share call sheet">${icon('share-2', 20)}</button>
@@ -299,16 +342,18 @@ function renderMain() {
   else if (v === 'cast') html = viewCast();
   else if (v === 'sheet') html = `<div class="view view-sheet">${sheetDoc(state, { mode: 'own' })}</div>`;
   else if (v === 'shared') html = viewShared();
+  else if (v === 'sheets') html = viewSheets();
   main.innerHTML = html;
   main.dataset.view = v;
   if (v === 'day') bindDay();
+  if (v === 'sheets') bindSheets();
   watchHeroForTopbar();
   renderFab();
 }
 
 function renderFab() {
   const fab = $('#fab');
-  const map = { scenes: ['Add scene', 'add-scene'], cast: ['Add cast', 'add-cast'] };
+  const map = { scenes: ['Add scene', 'add-scene'], cast: ['Add cast', 'add-cast'], sheets: ['New sheet', 'new-sheet'] };
   const conf = map[route.name];
   if (!conf || isWide()) { fab.hidden = true; fab.innerHTML = ''; return; }
   fab.hidden = false;
@@ -317,17 +362,37 @@ function renderFab() {
 }
 
 /* ---------- Day ---------- */
-const DAY_FIELDS = [
-  { key: 'title', label: 'Production title', icon: 'clapperboard', type: 'text', placeholder: 'മിന്നൽ മുരളി (Minnal Murali)', hint: 'Add an English name in brackets to show it underneath.', max: 120, auto: 'off' },
-  { key: 'company', label: 'Production company', icon: 'building-2', type: 'text', placeholder: 'Weekend Blockbusters', max: 120 },
-  { key: 'director', label: 'Director', icon: 'megaphone', type: 'text', placeholder: 'Basil Joseph', max: 120 },
-  { key: 'dayNumber', label: 'Shooting day', icon: 'list', type: 'text', placeholder: '04', hint: 'Day number in the schedule.', max: 8, mode: 'numeric', short: true },
-  { key: 'date', label: 'Date', icon: 'calendar', type: 'date', required: true },
-  { key: 'location', label: 'Base location', icon: 'map-pin', type: 'text', placeholder: 'Ollur, Thrissur', hint: 'Where the unit reports.', required: true, max: 160 },
-  { key: 'generalCall', label: 'General call', icon: 'clock-3', type: 'time', required: true, hint: 'When the crew reports.' },
-  { key: 'wrapTime', label: 'Expected wrap', icon: 'flag-triangle-right', type: 'time', hint: 'Optional pack-up time.' },
-  { key: 'notes', label: 'Notes for the unit', icon: 'notebook-pen', type: 'textarea', placeholder: 'Report to the indicated set. Follow costume continuity notes.', max: 2000 }
+const DAY_GROUPS = [
+  { id: 'production', title: 'Production', fields: [
+    { key: 'title', label: 'Production title', icon: 'clapperboard', type: 'text', placeholder: 'മിന്നൽ മുരളി (Minnal Murali)', hint: 'Add an English name in brackets to show it underneath.', max: 120 },
+    { key: 'company', label: 'Production company', icon: 'building-2', type: 'text', placeholder: 'Weekend Blockbusters', max: 120 },
+    { key: 'director', label: 'Director', icon: 'megaphone', type: 'text', placeholder: 'Basil Joseph', max: 120 },
+    { key: 'producer', label: 'Producer', icon: 'user-round', type: 'text', placeholder: 'Sophia Paul', max: 120 },
+    { key: 'firstAd', label: '1st AD', icon: 'user-cog', type: 'text', placeholder: 'Name and phone', max: 120 },
+    { key: 'contact', label: 'Production contact', icon: 'phone', type: 'text', placeholder: 'Production office or manager, with phone', max: 120 }
+  ] },
+  { id: 'day', title: 'Shoot day', fields: [
+    { key: 'dayNumber', label: 'Shooting day', icon: 'list', type: 'text', placeholder: '04', hint: 'Day number in the schedule.', max: 8, mode: 'numeric', short: true },
+    { key: 'totalDays', label: 'Total days', icon: 'list-ordered', type: 'text', placeholder: '45', hint: 'Printed as Day 4 of 45.', max: 3, mode: 'numeric', short: true },
+    { key: 'date', label: 'Date', icon: 'calendar', type: 'date', required: true }
+  ] },
+  { id: 'calls', title: 'Calls', fields: [
+    { key: 'generalCall', label: 'General call', icon: 'clock-3', type: 'time', required: true, hint: 'When the crew reports.' },
+    { key: 'shootingCall', label: 'Shooting call', icon: 'camera', type: 'time', hint: 'When the first shot is expected.' },
+    { key: 'wrapTime', label: 'Expected wrap', icon: 'flag-triangle-right', type: 'time', hint: 'Optional pack-up time.' }
+  ] },
+  { id: 'where', title: 'Location and safety', fields: [
+    { key: 'location', label: 'Base location', icon: 'map-pin', type: 'text', placeholder: 'Ollur, Thrissur', hint: 'Where the unit reports.', required: true, max: 160 },
+    { key: 'hospital', label: 'Nearest hospital', icon: 'hospital', type: 'text', placeholder: 'Name, address and phone', max: 200 },
+    { key: 'weather', label: 'Weather', icon: 'cloud-sun', type: 'text', placeholder: 'Sunny, 31°C', hint: 'From your forecast. Evide doesn’t fill this in.', max: 80 },
+    { key: 'sunrise', label: 'Sunrise', icon: 'sunrise', type: 'time' },
+    { key: 'sunset', label: 'Sunset', icon: 'sunset', type: 'time', hint: 'Night scenes are planned after this.' }
+  ] },
+  { id: 'notes', title: 'Notes', fields: [
+    { key: 'notes', label: 'Notes for the unit', icon: 'notebook-pen', type: 'textarea', placeholder: 'Report to the indicated set. Follow costume continuity notes.', max: 2000 }
+  ] }
 ];
+const DAY_FIELDS = DAY_GROUPS.flatMap(g => g.fields);
 
 function readinessHTML() {
   const errs = C.validateDay(state.day);
@@ -341,6 +406,20 @@ function readinessHTML() {
     </div>
     <ul class="ready-list">${items.map(([k, l]) => `<li class="${errs[k] ? '' : 'ok'}">${icon(errs[k] ? 'clock-3' : 'circle-check', 16)}<span>${l}</span></li>`).join('')}</ul>
     ${ready ? `<a class="btn btn-primary ready-go" href="#/sheet">${icon('scroll-text', 18)}<span>Open call sheet</span></a>` : ''}
+  </section>`;
+}
+
+function colorPickerHTML() {
+  const cur = state.color || C.DEFAULT_COLOR;
+  const preset = C.SHEET_COLORS.some(c => c.hex === cur);
+  return `<section class="props-sec" aria-labelledby="g-colour">
+    <h2 class="props-h" id="g-colour">Sheet colour</h2>
+    <div class="swatches" role="radiogroup" aria-labelledby="g-colour">
+      ${C.SHEET_COLORS.map(c => `<button type="button" role="radio" class="swatch ${cur === c.hex ? 'is-on' : ''}" aria-checked="${cur === c.hex}" data-action="color" data-hex="${c.hex}" style="--c:${c.hex}" title="${c.name}"><span class="sr-only">${c.name}</span>${icon('check', 16)}</button>`).join('')}
+      <label class="swatch swatch-custom ${preset ? '' : 'is-on'}" style="--c:${preset ? '#ffffff' : sheetHex(state)}" title="Pick any colour">
+        <input type="color" value="${cur.toLowerCase()}" data-color-input aria-label="Pick any colour">${icon(preset ? 'pipette' : 'check', 16)}</label>
+    </div>
+    <p class="hint">Used for this sheet’s header card, buttons, share link and print. Light colours are deepened so white text stays readable.</p>
   </section>`;
 }
 
@@ -363,7 +442,10 @@ function viewDay() {
   return `<div class="view view-day">
     ${vhead('Shoot day', '', 'What the whole unit needs first')}
     ${readinessHTML()}
-    <form class="props" id="day-form" novalidate autocomplete="off">${DAY_FIELDS.map(field).join('')}</form>
+    <form class="day-form" id="day-form" novalidate autocomplete="off">
+      ${DAY_GROUPS.map(g => `<section class="props-sec" aria-labelledby="g-${g.id}"><h2 class="props-h" id="g-${g.id}">${g.title}</h2><div class="props">${g.fields.map(field).join('')}</div></section>`).join('')}
+    </form>
+    ${colorPickerHTML()}
   </div>`;
 }
 
@@ -378,9 +460,9 @@ function bindDay() {
     const err = C.validateDay({ ...state.day, [el.name]: el.value });
     const box = el.closest('.prop');
     if (box && box.classList.contains('has-error') && !err[el.name]) setFieldError(box, '');
-    if (el.name === 'generalCall' || el.name === 'wrapTime') {
-      const wb = $('.prop[data-field="wrapTime"]', form);
-      if (wb && wb.classList.contains('has-error') && !err.wrapTime) setFieldError(wb, '');
+    for (const k of ['wrapTime', 'shootingCall', 'sunset', 'totalDays']) {
+      const wb = $(`.prop[data-field="${k}"]`, form);
+      if (wb && wb.classList.contains('has-error') && !err[k]) setFieldError(wb, '');
     }
     $('#ready').outerHTML = readinessHTML();
   });
@@ -392,6 +474,29 @@ function bindDay() {
     const required = DAY_FIELDS.find(f => f.key === el.name)?.required;
     if (err[el.name] && (required || el.value)) setFieldError(box, err[el.name]);
   });
+  bindColorInput();
+}
+
+function setSheetColor(hex, { live = false } = {}) {
+  const c = C.normalizeColor(hex);
+  if (!c) return;
+  commit(s => { s.color = c === C.DEFAULT_COLOR ? '' : c; }, { render: false, debounce: live });
+  applyColor(state);
+  const sec = $('#main .swatches')?.closest('.props-sec');
+  if (sec && !live) sec.outerHTML = colorPickerHTML(), bindColorInput();
+  else if (sec) {
+    $$('.swatch', sec).forEach(b => { const on = b.dataset.hex === c; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on); });
+    const custom = $('.swatch-custom', sec);
+    const preset = C.SHEET_COLORS.some(x => x.hex === c);
+    custom.classList.toggle('is-on', !preset);
+    custom.style.setProperty('--c', preset ? '#ffffff' : sheetHex(state));
+  }
+}
+function bindColorInput() {
+  const picker = $('[data-color-input]');
+  if (!picker) return;
+  picker.addEventListener('input', () => setSheetColor(picker.value, { live: true }));
+  picker.addEventListener('change', () => setSheetColor(picker.value));
 }
 
 function setFieldError(box, msg) {
@@ -401,6 +506,142 @@ function setFieldError(box, msg) {
   if (err) err.textContent = msg;
   const input = $('input, textarea', box);
   if (input) input.setAttribute('aria-invalid', msg ? 'true' : 'false');
+}
+
+/* ---------- Call sheets (many, like notes) ---------- */
+function agoText(iso) {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const min = Math.round((Date.now() - t) / 60000);
+  if (min < 1) return 'Edited just now';
+  if (min < 60) return `Edited ${min} min ago`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `Edited ${h} h ago`;
+  return `Edited ${C.formatStamp(iso).split(',').slice(0, 3).join(',')}`;
+}
+
+function viewSheets() {
+  const all = C.sortSheets(lib.sheets.length ? lib.sheets : [{ id: '', state, updatedAt: new Date().toISOString() }]);
+  const q = C.trimmed(ui.sheetQuery || '').toLowerCase();
+  const match = x => !q || [x.state.day.title, x.state.day.location, x.state.day.dayNumber && 'day ' + x.state.day.dayNumber, x.state.day.date && C.formatDate(x.state.day.date)].join(' ').toLowerCase().includes(q);
+  const list = all.filter(match);
+  const actions = `<span class="wide-only">${btn('New call sheet', 'plus', 'data-action="new-sheet"', 'primary')}</span>`;
+  return `<div class="view view-sheets">
+    ${vhead('Call sheets', '', `${plural(all.length, 'sheet', 'sheets')} on this device, last edited first`, actions)}
+    ${all.length > 3 ? `<div class="search"><label class="sr-only" for="sheet-q">Search call sheets</label>${icon('search', 18)}<input id="sheet-q" type="search" placeholder="Search by title, day, date or place" value="${esc(ui.sheetQuery || '')}" autocomplete="off"></div>` : ''}
+    ${list.length ? `<ol class="cards sheet-list" data-flip aria-label="Call sheets">${list.map(x => {
+      const st = x.state, d = st.day;
+      const t = C.splitTitle(d.title);
+      const meta = [d.dayNumber ? `Day ${d.dayNumber}${d.totalDays ? ` of ${d.totalDays}` : ''}` : '', d.date ? C.formatDate(d.date, 'short') : 'No date yet'].filter(Boolean).join(', ');
+      const on = x.id === lib.activeId || !x.id;
+      return `<li data-key="${esc(x.id || 'only')}"><div class="card sl-card ${on ? 'is-active' : ''}" style="--c:${sheetHex(st)}">
+        <button type="button" class="sl-open" data-action="open-sheet" data-id="${esc(x.id)}" aria-label="Open ${esc(t.main || 'Untitled production')}, ${esc(meta)}${on ? ', open now' : ''}">
+          <span class="sl-title">${t.main ? esc(t.main) : '<span class="is-empty">Untitled production</span>'}</span>
+          <span class="sl-meta">${esc(meta)}</span>
+          <span class="sl-foot"><span>${plural(st.scenes.length, 'scene', 'scenes')}</span><span>${plural(st.cast.length, 'artist', 'artists')}</span>${d.location ? `<span class="sl-loc">${icon('map-pin', 14)}${esc(d.location)}</span>` : ''}</span>
+          <span class="sl-when">${on ? '<span class="sl-open-tag">Open</span>' : ''}${esc(agoText(x.updatedAt))}</span>
+        </button>
+        ${x.id ? `<button type="button" class="icon-btn sl-more" data-action="sheet-menu" data-id="${esc(x.id)}" aria-label="Options for ${esc(t.main || 'this sheet')}">${icon('ellipsis', 20)}</button>` : ''}
+      </div></li>`;
+    }).join('')}</ol>` : emptyState('search', 'No sheets match', 'Try the production title, a day number or a place.', btn('Clear search', 'x', 'data-action="clear-search"'))}
+  </div>`;
+}
+
+function bindSheets() {
+  const q = $('#sheet-q');
+  if (!q) return;
+  q.addEventListener('input', () => {
+    ui.sheetQuery = q.value;
+    const pos = q.selectionStart;
+    renderMain();
+    const again = $('#sheet-q');
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  });
+}
+
+function sheetSnapshot() { flushSave(); return structuredClone({ lib, state }); }
+function restoreSnapshot(snap, message) {
+  dismissUndoToasts();
+  lib = C.normalizeLibrary(snap.lib);
+  state = C.activeSheet(lib)?.state || C.emptyState();
+  C.saveLibrary(store, lib);
+  personId = null;
+  renderAll();
+  toast(message);
+}
+
+function openSheetById(id, { to = null } = {}) {
+  const target = lib.sheets.find(x => x.id === id);
+  if (!target) { go(to || 'sheet'); return; }
+  flushSave();
+  if (lib.activeId !== id) {
+    lib.activeId = id;
+    state = target.state;
+    personId = null;
+    writeLibrary({ touch: false });
+  }
+  go(to || (C.dayIsReady(state.day) ? 'sheet' : 'day'));
+}
+
+async function newSheet({ from = null, copy = null, demo = false, message = 'New call sheet' } = {}) {
+  if (dlg().open) await closeSheet();
+  const snap = sheetSnapshot();
+  if (lib.sheets.length || hasData()) syncActive();
+  const now = new Date().toISOString();
+  const st = demo ? C.demoState() : copy ? C.copySheetState(copy) : C.newSheetState(from);
+  const sh = { id: C.uid(), createdAt: now, updatedAt: now, state: st };
+  lib.sheets.push(sh);
+  lib.activeId = sh.id;
+  state = st;
+  personId = null;
+  const ok = C.saveLibrary(store, lib);
+  if (!ok) toast('Couldn’t save on this device. Storage may be full or blocked.', { tone: 'danger' });
+  go(demo || copy ? 'sheet' : 'day');
+  if (demo || copy) cascade($('#main'));
+  toast(message, { actionLabel: 'Undo', onAction: () => restoreSnapshot(snap, 'Sheet removed') });
+}
+
+function openSheetMenu(id) {
+  const x = lib.sheets.find(y => y.id === id);
+  if (!x) return;
+  const t = C.splitTitle(x.state.day.title).main || 'Untitled production';
+  const next = /^\d+$/.test(x.state.day.dayNumber) ? `Day ${Number(x.state.day.dayNumber) + 1}` : 'the next day';
+  openSheet({
+    title: esc(t), sub: esc(prodMeta(x.state)), cls: 'sheet-menu',
+    body: `<div class="menu">
+      <button type="button" class="menu-item" data-m="open">${icon('folder-open', 20)}<span><strong>Open</strong><span>Edit this call sheet</span></span></button>
+      <button type="button" class="menu-item" data-m="next">${icon('calendar-plus', 20)}<span><strong>New sheet for ${esc(next)}</strong><span>Keeps the production, colour and cast names. Date, calls and scenes start empty.</span></span></button>
+      <button type="button" class="menu-item" data-m="copy">${icon('copy-plus', 20)}<span><strong>Duplicate</strong><span>An exact copy you can change</span></span></button>
+      <button type="button" class="menu-item is-danger" data-m="delete">${icon('trash-2', 20)}<span><strong>Delete</strong><span>Removes this sheet from this device. You can undo right after.</span></span></button>
+    </div>`,
+    onMount: sh => sh.addEventListener('click', async e => {
+      const b = e.target.closest('[data-m]');
+      if (!b) return;
+      const m = b.dataset.m;
+      if (m === 'open') { await closeSheet(); openSheetById(id); }
+      if (m === 'next') newSheet({ from: x.state, message: `New sheet for ${next}` });
+      if (m === 'copy') newSheet({ copy: x.state, message: 'Sheet duplicated' });
+      if (m === 'delete') { await closeSheet(); deleteSheet(id); }
+    })
+  });
+}
+
+async function deleteSheet(id) {
+  const x = lib.sheets.find(y => y.id === id);
+  if (!x) return;
+  const snap = sheetSnapshot();
+  const el = $(`#main [data-key="${CSS.escape(id)}"]`);
+  await animateCollapse(el);
+  lib.sheets = lib.sheets.filter(y => y.id !== id);
+  if (lib.activeId === id) {
+    const next = C.sortSheets(lib.sheets)[0];
+    if (next) { lib.activeId = next.id; state = next.state; } else { lib.activeId = ''; state = C.emptyState(); }
+    personId = null;
+  }
+  if (lib.sheets.length) C.saveLibrary(store, lib); else writeLibrary();
+  renderAll();
+  const t = C.splitTitle(x.state.day.title).main || 'Untitled sheet';
+  toast(`${t} deleted`, { actionLabel: 'Undo', onAction: () => restoreSnapshot(snap, 'Sheet restored') });
 }
 
 /* ---------- avatars ---------- */
@@ -433,7 +674,7 @@ function viewScenes() {
       ${scenes.map(s => {
         const cast = C.castNames(state, s.castIds);
         return `<li data-key="${esc(s.id)}"><button type="button" class="card sc-card" data-action="edit-scene" data-id="${esc(s.id)}" aria-label="Edit scene ${esc(s.number)} at ${t12(s.time)}">
-          <span class="sc-top"><span class="badge badge-scene">Scene ${esc(s.number)}</span>${sceneTags(s) ? `<span class="tags">${sceneTags(s)}</span>` : ''}<span class="sc-time">${icon('clock-3', 16)}${t12(s.time)}</span></span>
+          <span class="sc-top"><span class="badge badge-scene">Scene ${esc(s.number)}</span>${sceneTags(s) ? `<span class="tags">${sceneTags(s)}</span>` : ''}${s.pages ? `<span class="tags">${esc(s.pages)} pg</span>` : ''}<span class="sc-time">${icon('clock-3', 16)}${t12(s.time)}</span></span>
           <span class="sc-desc">${esc(s.description)}</span>
           ${s.location || cast.length ? `<span class="sc-foot">${s.location ? `<span class="meta">${icon('map-pin', 16)}<span>${esc(s.location)}</span></span>` : '<span></span>'}${avatarStack(cast)}</span>` : ''}
           ${warn[s.id] ? `<span class="warn">${icon('triangle-alert', 16)}<span>${esc(warn[s.id])}</span></span>` : ''}
@@ -460,6 +701,7 @@ function viewCast() {
             <span class="cast-text"><span class="cast-name">${esc(c.name)}</span><span class="cast-char">as ${esc(c.character)}</span></span>
             <span class="cast-call"><span class="cast-time">${t12(c.callTime)}</span><span class="cast-call-label">Call time</span></span>
           </span>
+          ${c.makeup || c.onSet ? `<span class="cast-times">${c.makeup ? `<span>Hair and makeup <strong>${t12(c.makeup)}</strong></span>` : ''}${c.onSet ? `<span>On set <strong>${t12(c.onSet)}</strong></span>` : ''}</span>` : ''}
           <span class="cast-scenes">${scenes.length ? scenes.map(s => `<span class="mini">Sc ${esc(s.number)}, ${t12(s.time)}</span>`).join('') : '<span class="mini mini-empty">Not in any scene yet</span>'}</span>
           ${warn[c.id] ? `<span class="warn">${icon('triangle-alert', 16)}<span>${esc(warn[c.id])}</span></span>` : ''}
         </button></li>`;
@@ -508,6 +750,7 @@ function eventHTML(ev, st, { interactive }) {
   let kind = '', title = '', meta = '', extra = '', action = '';
   if (ev.kind === 'crew') { kind = 'Crew call'; title = 'Unit reports'; meta = st.day.location ? `${icon('map-pin', 15)}<span>${esc(st.day.location)}</span>` : ''; }
   if (ev.kind === 'wrap') { kind = 'Pack-up'; title = 'Expected wrap'; meta = '<span>End of shooting day</span>'; }
+  if (ev.kind === 'shoot') { kind = 'Shooting call'; title = 'First shot'; const first = C.sortScenes(st.scenes).find(x => x.time >= ev.time); meta = first ? `<span>Scene ${esc(first.number)}${first.location ? `, ${esc(first.location)}` : ''}</span>` : '<span>Camera ready</span>'; }
   if (ev.kind === 'cast') {
     const c = ev.cast;
     const firstScene = C.scenesForCast(st, c.id)[0];
@@ -551,6 +794,7 @@ function gridHTML(events, st, { interactive }) {
     const ev = it.ev;
     if (ev.kind === 'crew') return 'Crew call';
     if (ev.kind === 'wrap') return 'Wrap';
+    if (ev.kind === 'shoot') return 'Shooting call';
     if (ev.kind === 'cast') return `${esc(ev.cast.name)} <span class="ge-sub">${esc(charShort(ev.cast))}</span>`;
     return `Sc ${esc(ev.scene.number)} <span class="ge-sub">${esc(ev.scene.description)}</span>`;
   };
@@ -818,8 +1062,8 @@ function submitOnModEnter(root, fn) {
 function openSceneForm(id = null) {
   const existing = id ? state.scenes.find(s => s.id === id) : null;
   if (id && !existing) { toast('That scene was removed.'); return; }
-  const s = existing || { number: '', description: '', time: '', setting: '', storyTime: '', location: '', duration: null, castIds: [], notes: '' };
-  const hasMore = !!(s.setting || s.storyTime || s.location || s.duration || s.castIds.length || s.notes);
+  const s = existing || { number: '', description: '', time: '', setting: '', storyTime: '', location: '', duration: null, pages: '', castIds: [], notes: '' };
+  const hasMore = !!(s.setting || s.storyTime || s.location || s.duration || s.pages || s.castIds.length || s.notes);
   const castChips = state.cast.length
     ? `<div class="chips chips-wrap" role="group" aria-label="Cast in this scene">${C.sortCast(state.cast).map(c => `<button type="button" class="chip ${s.castIds.includes(c.id) ? 'is-on' : ''}" aria-pressed="${s.castIds.includes(c.id)}" data-cast="${esc(c.id)}">${avatar(c, 22)}<span>${esc(charShort(c))}</span></button>`).join('')}</div>`
     : `<p class="hint">No cast yet. Add cast first, then pick who is in this scene.</p>`;
@@ -836,9 +1080,10 @@ function openSceneForm(id = null) {
         <summary><span>More details</span><span class="opt">optional</span>${icon('chevron-down', 18, 'more-chev')}</summary>
         <div class="more-body">
           <div class="row-2">${segHTML('setting', 'Set', C.SETTINGS, s.setting)}${segHTML('storyTime', 'Story time', C.STORY_TIMES, s.storyTime)}</div>
-          <div class="row-2 row-loc">
-            ${fieldHTML({ name: 'location', label: 'Set or location', value: s.location, placeholder: 'Location A, Ollur', max: 160, ic: 'map-pin' })}
-            ${fieldHTML({ name: 'duration', label: 'Minutes', type: 'text', value: s.duration ? String(s.duration) : '', placeholder: '60', mode: 'numeric', max: 3, cls: 'is-narrow' })}
+          ${fieldHTML({ name: 'location', label: 'Set or location', value: s.location, placeholder: 'Location A, Ollur', max: 160, ic: 'map-pin' })}
+          <div class="row-2">
+            ${fieldHTML({ name: 'pages', label: 'Pages', type: 'text', value: s.pages || '', placeholder: '1 3/8', max: 8, hint: 'In eighths, as on the script.' })}
+            ${fieldHTML({ name: 'duration', label: 'Minutes', type: 'text', value: s.duration ? String(s.duration) : '', placeholder: '60', mode: 'numeric', max: 3, hint: 'Shooting time it needs.' })}
           </div>
           <div class="field"><span class="label">Cast in this scene <span class="opt">optional</span></span>${castChips}</div>
           ${fieldHTML({ name: 'notes', label: 'Preparation notes', type: 'textarea', value: s.notes, placeholder: 'Props, costume continuity, lighting, sound…', max: 2000, rows: 2 })}
@@ -871,10 +1116,11 @@ function openSceneForm(id = null) {
           number: C.trimmed(fd.get('number'), 12), time: fd.get('time') || '', description: C.trimmed(fd.get('description'), 600),
           setting: fd.get('setting') || '', storyTime: fd.get('storyTime') || '', location: C.trimmed(fd.get('location'), 160),
           duration: C.trimmed(fd.get('duration')) === '' ? null : Number(C.trimmed(fd.get('duration'))), notes: C.trimmed(fd.get('notes'), 2000),
+          pages: C.trimmed(fd.get('pages'), 8).replace(/\s+/g, ' '),
           castIds: [...selected]
         };
         const errs = C.validateScene(draft);
-        if (errs.duration) $('details.more', form).open = true;
+        if (errs.duration || errs.pages) $('details.more', form).open = true;
         if (!showErrors(form, errs)) return;
         const sceneId = existing ? existing.id : C.uid();
         closeSheet();
@@ -901,7 +1147,7 @@ function openSceneForm(id = null) {
 function openCastForm(id = null) {
   const existing = id ? state.cast.find(c => c.id === id) : null;
   if (id && !existing) { toast('That artist was removed.'); return; }
-  const c = existing || { name: '', character: '', callTime: '' };
+  const c = existing || { name: '', character: '', callTime: '', makeup: '', onSet: '' };
   const inScenes = existing ? new Set(state.scenes.filter(s => s.castIds.includes(existing.id)).map(s => s.id)) : new Set();
   const sceneChips = state.scenes.length
     ? `<div class="chips chips-wrap" role="group" aria-label="Scenes for this artist">${C.sortScenes(state.scenes).map(s => `<button type="button" class="chip ${inScenes.has(s.id) ? 'is-on' : ''}" aria-pressed="${inScenes.has(s.id)}" data-scene="${esc(s.id)}"><span>Sc ${esc(s.number)}</span><span class="chip-sub">${t12(s.time)}</span></button>`).join('')}</div>`
@@ -913,6 +1159,10 @@ function openCastForm(id = null) {
     body: `${fieldHTML({ name: 'name', label: 'Artist name', value: c.name, required: true, placeholder: 'Arjun Krishnan', max: 120, autofocus: !existing, ic: 'user-round' })}
       ${fieldHTML({ name: 'character', label: 'Character', value: c.character, required: true, placeholder: 'രവി / Ravi', max: 120 })}
       ${fieldHTML({ name: 'callTime', label: 'Call time', type: 'time', value: c.callTime, required: true, ic: 'clock-3', hint: 'When they report, often before their first scene for makeup and costume.' })}
+      <div class="row-2">
+        ${fieldHTML({ name: 'makeup', label: 'Hair and makeup', type: 'time', value: c.makeup || '', ic: 'paintbrush' })}
+        ${fieldHTML({ name: 'onSet', label: 'On set', type: 'time', value: c.onSet || '', ic: 'clapperboard' })}
+      </div>
       <div class="field"><span class="label">Scenes <span class="opt">optional</span></span>${sceneChips}</div>`,
     footer: `${existing ? btn('Delete', 'trash-2', 'data-delete', 'danger') : btn('Cancel', '', 'data-close')}<button type="submit" class="btn btn-primary btn-grow">${icon('check', 18)}<span>${existing ? 'Save artist' : 'Add artist'}</span></button>`,
     onMount: form => {
@@ -928,7 +1178,7 @@ function openCastForm(id = null) {
       });
       const submit = () => {
         const fd = new FormData(form);
-        const draft = { name: C.trimmed(fd.get('name'), 120), character: C.trimmed(fd.get('character'), 120), callTime: fd.get('callTime') || '' };
+        const draft = { name: C.trimmed(fd.get('name'), 120), character: C.trimmed(fd.get('character'), 120), callTime: fd.get('callTime') || '', makeup: fd.get('makeup') || '', onSet: fd.get('onSet') || '' };
         if (!showErrors(form, C.validateCast(draft))) return;
         const castId = existing ? existing.id : C.uid();
         closeSheet();
@@ -972,7 +1222,11 @@ const pasteSub = () => aiReady()
   ? 'AI reads scene numbers, times, sets and characters. Nothing is added until you confirm.'
   : 'Evide reads scene numbers and times. Nothing is added until you confirm.';
 
+const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
+const VOICE_LANGS = [{ id: 'en-IN', label: 'English' }, { id: 'ml-IN', label: 'മലയാളം' }];
+
 const skippedRow = r => r.source === 'ai' && /^Not a scene/.test((r.issues || [])[0] || '');
+const needsTime = r => !r.ok && !skippedRow(r) && !r.time && r.number && r.description;
 
 function resultRowHTML(r, i) {
   const dupe = r.number && state.scenes.find(s => s.number.toUpperCase() === r.number);
@@ -982,23 +1236,41 @@ function resultRowHTML(r, i) {
     r.location ? `<span class="res-m">${icon('map-pin', 14)}<span>${esc(r.location)}</span></span>` : '',
     cast.length ? `<span class="res-m">${icon('users-round', 14)}<span>${cast.map(c => esc(charShort(c))).join(', ')}</span></span>` : ''
   ].join('');
-  return `<li class="res ${r.ok ? 'ok' : 'bad'}">
+  return `<li class="res ${r.ok ? 'ok' : 'bad'} ${r.proposed ? 'is-proposed' : ''}">
     <label class="res-row">
       ${r.ok ? `<input type="checkbox" data-pick="${i}" checked aria-label="Add scene ${esc(r.number)}">` : `<span class="res-ic">${icon('triangle-alert', 18)}</span>`}
       <span class="res-text">
-        <span class="res-head">${skippedRow(r) ? 'Skipped' : `${r.number ? `Scene ${esc(r.number)}` : 'No scene number'}${r.time ? `, ${t12(r.time)}` : ''}${tags ? `<span class="tags">${tags}</span>` : ''}`}</span>
+        <span class="res-head">${skippedRow(r) ? 'Skipped' : `${r.number ? `Scene ${esc(r.number)}` : 'No scene number'}${r.time ? `, ${t12(r.time)}` : ''}${r.proposed ? '<span class="res-tag">Proposed</span>' : ''}${tags ? `<span class="tags">${tags}</span>` : ''}`}</span>
         <span class="res-desc">${esc(r.description || r.line)}</span>
         ${extra ? `<span class="res-meta">${extra}</span>` : ''}
         ${r.unknownCast && r.unknownCast.length ? `<span class="res-note">Not in your cast yet: ${r.unknownCast.map(esc).join(', ')}</span>` : ''}
-        ${r.ok ? '' : `<span class="res-issue">${esc(r.issues.join('. '))}.${skippedRow(r) ? '' : ' Fix the line and send it again, or add it by hand.'}</span>`}
+        ${r.ok ? '' : `<span class="res-issue">${esc(r.issues.join('. '))}.${skippedRow(r) ? '' : needsTime(r) ? ' Plan a time below, or add it to the line.' : ' Fix the line and send it again, or add it by hand.'}</span>`}
         ${r.ok && dupe ? `<span class="res-note">Scene ${esc(dupe.number)} is already on the sheet. Adding makes a second entry.</span>` : ''}
       </span>
     </label></li>`;
 }
 
+function planBoxHTML(n) {
+  const start = state.day.shootingCall || state.day.generalCall || '';
+  return `<div class="plan" data-plan-box>
+    <p class="plan-title">${icon('wand-sparkles', 18)}<span>${plural(n, 'scene has', 'scenes have')} no time</span></p>
+    <p class="plan-body">Evide can propose a shooting order: day exteriors first while the light lasts, scenes at the same set together, night scenes last${state.day.sunset ? ` and after sunset (${t12(state.day.sunset)})` : ''}. Scenes already on the sheet keep their times. You check every proposed time before adding.</p>
+    <div class="plan-row">
+      <label class="plan-field"><span>Start at</span><input type="time" data-plan-start value="${esc(start)}"></label>
+      <label class="plan-field"><span>Minutes per scene</span><input type="text" inputmode="numeric" maxlength="3" data-plan-min value="60"></label>
+    </div>
+    <p class="hint">A scene’s own minutes or pages win over this. Pages count as about an hour each.</p>
+    <p class="err plan-err" role="alert" data-plan-err></p>
+    <button type="button" class="btn btn-secondary btn-block" data-plan>${icon('wand-sparkles', 18)}<span>Plan times</span></button>
+  </div>`;
+}
+
 function openPaste({ draft = '' } = {}) {
   let parsed = [];
   let ctrl = null;
+  let rec = null;
+  let listening = false;
+  let wantVoice = false;
   const header = `<header class="sh-head chat-head">
       <button type="button" class="icon-btn icon-btn-on-dark" data-close aria-label="Close">${icon('x', 22)}</button>
       <span class="chat-avatar" aria-hidden="true">${icon(aiReady() ? 'sparkles' : 'clipboard-paste', 20)}</span>
@@ -1006,16 +1278,25 @@ function openPaste({ draft = '' } = {}) {
     </header>`;
   openSheet({
     cls: 'sheet-chat', header,
-    onClose: () => { if (ctrl) ctrl.abort(); },
+    onClose: () => { if (ctrl) ctrl.abort(); wantVoice = false; if (rec) try { rec.abort(); } catch { /* ignore */ } },
     body: `<div class="chat" id="chat" aria-live="polite">
         <p class="chat-day"><span>Today</span></p>
         <div class="bubble in"><p>Paste your one-line order, one scene per line, in Malayalam, English or Manglish. Times can sit anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
+          <p>Or tap ${icon('mic', 15, 'inline-ic')} and say each scene, for example <em>“Scene 23, exterior day, 9:30 AM, Jaison runs along the river”</em>. Pause between scenes.</p>
           <button type="button" class="link-btn" data-example>${icon('clipboard-paste', 16)}<span>Use an example list</span></button></div>
       </div>`,
     footer: `<div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
+      <div class="voice-bar" data-voice-bar hidden>
+        <span class="voice-dot" aria-hidden="true"></span>
+        <span class="voice-text"><strong data-voice-state>Listening</strong><span class="voice-live" data-voice-live></span></span>
+        <div class="voice-langs" role="radiogroup" aria-label="Language you are speaking">
+          ${VOICE_LANGS.map(l => `<button type="button" role="radio" class="voice-lang" data-lang="${l.id}" ${l.id === 'ml-IN' ? 'lang="ml"' : ''}>${l.label}</button>`).join('')}
+        </div>
+      </div>
       <div class="composer">
+        <button type="button" class="mic" data-mic aria-label="Speak the scene list" aria-pressed="false">${icon('mic', 20)}</button>
         <label class="sr-only" for="paste-input">Scene list</label>
-        <textarea id="paste-input" rows="1" placeholder="Paste or type, one scene per line" data-autofocus>${esc(draft)}</textarea>
+        <textarea id="paste-input" rows="1" placeholder="Paste, type or speak, one scene per line" data-autofocus>${esc(draft)}</textarea>
         <button type="button" class="send" data-send aria-label="Read the list">${icon('send-horizontal', 20)}</button>
       </div>`,
     onMount: sh => {
@@ -1023,6 +1304,8 @@ function openPaste({ draft = '' } = {}) {
       const chat = $('#chat', sh);
       const addBtn = $('[data-add]', sh);
       const sendBtn = $('[data-send]', sh);
+      const micBtn = $('[data-mic]', sh);
+      const vbar = $('[data-voice-bar]', sh);
       const body = () => $('.sh-body', sh);
       const scrollDown = () => requestAnimationFrame(() => body().scrollTo({ top: body().scrollHeight, behavior: reduceMotion() ? 'auto' : 'smooth' }));
       const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 150) + 'px'; };
@@ -1030,23 +1313,66 @@ function openPaste({ draft = '' } = {}) {
       grow();
       const pop = (el, delay = 0) => { if (!reduceMotion()) el.animate([{ opacity: 0, transform: 'translateY(12px) scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay, easing: EASE, fill: 'backwards' }); };
       const bubble = (cls, html) => { const el = document.createElement('div'); el.className = `bubble ${cls}`; el.innerHTML = html; chat.appendChild(el); return el; };
+      // Messages inside the dialog: a toast would sit under the dialog's backdrop.
+      const chatNotice = msg => { pop(bubble('in notice', `<p>${icon('triangle-alert', 16)}<span>${esc(msg)}</span></p>`)); scrollDown(); };
       const updateAdd = () => {
         const n = $$('[data-pick]:checked', chat).length;
         addBtn.disabled = n === 0;
         $('span', addBtn).textContent = n ? `Add ${plural(n, 'scene', 'scenes')}` : 'Add scenes';
       };
+      let resEl = null, resMeta = null;
+      const resultTitle = rows => {
+        const ready = rows.filter(r => r.ok).length;
+        if (!rows.length) return 'No lines found.';
+        return `Found ${plural(rows.length, 'line', 'lines')}. ${ready === rows.length ? (ready === 1 ? 'It is' : 'All are') + ' ready to add.' : `${ready} ${ready === 1 ? 'is' : 'are'} ready to add.`}`;
+      };
+      const drawResults = () => {
+        // Rows are shown in time order once times are known; the pick index still points at `parsed`.
+        const order = parsed.map((r, i) => i).sort((a, b) => (parsed[a].time && parsed[b].time ? C.toMinutes(parsed[a].time) - C.toMinutes(parsed[b].time) : 0));
+        const missing = parsed.filter(needsTime).length;
+        resEl.innerHTML = `<p class="res-title">${resultTitle(parsed)}</p>
+          <ul class="res-list">${order.map(i => resultRowHTML(parsed[i], i)).join('')}</ul>
+          ${missing ? planBoxHTML(missing) : ''}
+          <span class="bubble-meta res-by">${icon(resMeta.ai ? 'sparkles' : 'clipboard-paste', 13)}<span>${esc(resMeta.text)}</span></span>`;
+        updateAdd();
+      };
       const showResults = (rows, meta, notice) => {
         parsed = rows;
+        resMeta = meta;
         if (notice) pop(bubble('in notice', `<p>${icon('triangle-alert', 16)}<span>${esc(notice)}</span></p>`));
-        const ready = rows.filter(r => r.ok).length;
-        const res = bubble('in result', `<p class="res-title">${rows.length ? `Found ${plural(rows.length, 'line', 'lines')}. ${ready === rows.length ? (ready === 1 ? 'It is' : 'All are') + ' ready to add.' : `${ready} ${ready === 1 ? 'is' : 'are'} ready to add.`}` : 'No lines found.'}</p>
-          <ul class="res-list">${rows.map(resultRowHTML).join('')}</ul>
-          <span class="bubble-meta res-by">${icon(meta.ai ? 'sparkles' : 'clipboard-paste', 13)}<span>${esc(meta.text)}</span></span>`);
-        pop(res, 80);
-        updateAdd();
+        resEl = bubble('in result', '');
+        drawResults();
+        pop(resEl, 80);
         scrollDown();
       };
+      const planTimes = () => {
+        const box = $('[data-plan-box]', resEl);
+        const start = $('[data-plan-start]', box).value;
+        const mins = Number(C.trimmed($('[data-plan-min]', box).value));
+        const err = msg => { const p = $('[data-plan-err]', box); p.textContent = msg; box.classList.toggle('has-error', !!msg); };
+        if (!C.isValidTime(start)) { err('Set a start time first.'); $('[data-plan-start]', box).focus(); return; }
+        if (!(mins >= 5 && mins <= 720)) { err('Use minutes between 5 and 720.'); $('[data-plan-min]', box).focus(); return; }
+        err('');
+        const pending = parsed.map((r, i) => ({ r, i })).filter(x => needsTime(x.r) || x.r.ok);
+        const rows = [...pending.map(x => ({ ...x.r, duration: null })), ...state.scenes.map(sc => ({ ...sc }))];
+        const plan = C.planTimes(rows, { start, minutes: mins, sunset: state.day.sunset });
+        let placed = 0;
+        for (const p of plan) {
+          if (p.index >= pending.length) continue;
+          const r = parsed[pending[p.index].i];
+          r.time = p.time; r.proposed = true;
+          r.issues = r.issues.filter(x => x !== 'No time found');
+          r.ok = r.issues.length === 0;
+          placed++;
+        }
+        const left = parsed.filter(needsTime).length;
+        resMeta = { ...resMeta, text: `${resMeta.text} ${placed ? `${plural(placed, 'time', 'times')} proposed by Evide; check them before adding.` : ''}`.trim() };
+        drawResults();
+        if (left) chatNotice(`${plural(left, 'scene', 'scenes')} didn’t fit before midnight. Try an earlier start or fewer minutes.`);
+        $$('.res.is-proposed', resEl).forEach((el, k) => !reduceMotion() && el.animate([{ background: 'var(--brand-100)' }, { background: 'transparent' }], { duration: 1200, delay: k * 60 }));
+      };
       const send = async () => {
+        if (listening) stopVoice();
         const text = ta.value.trim();
         if (!text || sendBtn.disabled) { ta.focus(); return; }
         $$('.bubble.result, .bubble.out, .bubble.notice, .bubble.typing', chat).forEach(b => b.remove());
@@ -1079,9 +1405,63 @@ function openPaste({ draft = '' } = {}) {
           if (sh.isConnected) sendBtn.disabled = false;
         }
       };
-      sendBtn.addEventListener('click', send);
+
+      /* ---- voice ---- */
+      const lang = () => (VOICE_LANGS.some(l => l.id === ui.voiceLang) ? ui.voiceLang : 'en-IN');
+      const paintLangs = () => $$('.voice-lang', vbar).forEach(b => { const on = b.dataset.lang === lang(); b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on); });
+      const setListening = on => {
+        listening = on;
+        micBtn.classList.toggle('is-on', on);
+        micBtn.setAttribute('aria-pressed', on);
+        micBtn.setAttribute('aria-label', on ? 'Stop listening' : 'Speak the scene list');
+        micBtn.innerHTML = icon(on ? 'square' : 'mic', on ? 16 : 20);
+        vbar.hidden = !on;
+        if (on) { paintLangs(); $('[data-voice-state]', vbar).textContent = 'Listening'; $('[data-voice-live]', vbar).textContent = ''; }
+      };
+      const addSpoken = said => {
+        const line = C.normalizeSpoken(said);
+        if (!line) return;
+        ta.value = ta.value.trim() ? ta.value.replace(/\s*$/, '\n') + line : line;
+        grow();
+        ta.scrollTop = ta.scrollHeight;
+      };
+      const startVoice = () => {
+        if (!SpeechRec) { chatNotice('Voice typing isn’t available in this browser. Use the microphone on your phone’s keyboard instead.'); return; }
+        wantVoice = true;
+        rec = new SpeechRec();
+        rec.lang = lang();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.onresult = e => {
+          let interim = '';
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            const r = e.results[i];
+            if (r.isFinal) addSpoken(r[0].transcript); else interim += r[0].transcript;
+          }
+          $('[data-voice-live]', vbar).textContent = interim;
+        };
+        rec.onerror = e => {
+          if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { wantVoice = false; chatNotice('The microphone is blocked. Allow it for this site in the browser settings, then tap the mic again.'); }
+          else if (e.error === 'network') { wantVoice = false; chatNotice('Voice typing needs an internet connection.'); }
+          else if (e.error === 'language-not-supported') { wantVoice = false; chatNotice('This browser can’t listen in that language. Switch to English.'); }
+        };
+        // Browsers stop after a pause; keep listening until the person taps stop.
+        rec.onend = () => { if (wantVoice && sh.isConnected) { try { rec.start(); return; } catch { /* fall through */ } } setListening(false); };
+        try { rec.start(); setListening(true); } catch { setListening(false); }
+      };
+      const stopVoice = () => { wantVoice = false; if (rec) try { rec.stop(); } catch { /* ignore */ } setListening(false); if (ta.value.trim()) sendBtn.classList.add('is-ready'); };
+      micBtn.addEventListener('click', () => (listening ? stopVoice() : startVoice()));
+      vbar.addEventListener('click', e => {
+        const b = e.target.closest('[data-lang]');
+        if (!b || b.dataset.lang === lang()) return;
+        ui.voiceLang = b.dataset.lang; saveUi(); paintLangs();
+        if (listening) { wantVoice = false; try { rec.stop(); } catch { /* ignore */ } setTimeout(startVoice, 250); }
+      });
+
+      sendBtn.addEventListener('click', () => { sendBtn.classList.remove('is-ready'); send(); });
       ta.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); send(); } });
       chat.addEventListener('change', e => { if (e.target.matches('[data-pick]')) updateAdd(); });
+      chat.addEventListener('click', e => { if (e.target.closest('[data-plan]')) planTimes(); });
       $('[data-example]', sh).addEventListener('click', () => { ta.value = EXAMPLE; grow(); ta.focus(); });
       addBtn.addEventListener('click', () => {
         const picks = $$('[data-pick]:checked', chat).map(x => parsed[Number(x.dataset.pick)]).filter(row => row && row.ok);
@@ -1090,7 +1470,7 @@ function openPaste({ draft = '' } = {}) {
         closeSheet();
         if (route.name !== 'scenes') go('scenes');
         commit(st => {
-          picks.forEach((row, i) => st.scenes.push({ id: ids[i], number: row.number, time: row.time, description: row.description, setting: row.setting, storyTime: row.storyTime, location: row.location || '', duration: null, castIds: row.castIds || [], notes: '' }));
+          picks.forEach((row, i) => st.scenes.push({ id: ids[i], number: row.number, time: row.time, description: row.description, setting: row.setting, storyTime: row.storyTime, location: row.location || '', duration: null, pages: '', castIds: row.castIds || [], notes: '' }));
         }, { highlight: ids, message: `Added ${plural(picks.length, 'scene', 'scenes')}`, undoable: true });
       });
     }
@@ -1161,32 +1541,114 @@ async function copyText(text, input) {
   }
 }
 
-/* ---------- print ---------- */
+/* ---------- print: the industry call sheet layout ---------- */
+const dash = '<span class="pd-none">—</span>';
+const val = v => (v ? esc(v) : dash);
+const tval = v => (v ? t12(v) : dash);
+
+function printDoc(st) {
+  const d = st.day;
+  const t = C.splitTitle(d.title);
+  const call = C.splitTime12(d.generalCall);
+  const ids = C.castNumbers(st);
+  const scenes = C.sortScenes(st.scenes);
+  const totalPages = scenes.reduce((n, x) => n + C.pagesToNumber(x.pages), 0);
+  const people = [['Director', d.director], ['Producer', d.producer], ['1st AD', d.firstAd], ['Production contact', d.contact]].filter(x => x[1]);
+  const facts = [['Shooting call', tval(d.shootingCall)], ['Expected wrap', tval(d.wrapTime)], ['Sunrise', tval(d.sunrise)], ['Sunset', tval(d.sunset)], ['Weather', val(d.weather)]];
+  const dayLine = d.dayNumber ? `Day ${esc(d.dayNumber)}${d.totalDays ? ` <span>of ${esc(d.totalDays)}</span>` : ''}` : 'Shoot day';
+  const sceneNotes = scenes.filter(x => x.notes);
+  const castRows = st.cast.map(c => {
+    const sc = C.scenesForCast(st, c.id).map(x => esc(x.number));
+    return `<tr><td class="pd-num">${ids.get(c.id)}</td><td><strong>${esc(c.name)}</strong></td><td>${esc(c.character)}</td><td class="pd-t">${tval(c.callTime)}</td><td class="pd-t">${tval(c.makeup)}</td><td class="pd-t">${tval(c.onSet)}</td><td>${sc.length ? sc.join(', ') : dash}</td></tr>`;
+  }).join('');
+  const sceneRows = scenes.map(x => {
+    const cast = x.castIds.map(id => ids.get(id)).filter(Boolean).sort((a, b) => a - b);
+    return `<tr><td class="pd-t">${tval(x.time)}</td><td class="pd-num"><strong>${esc(x.number)}</strong></td><td>${esc(x.description)}</td><td>${val(x.setting)}</td><td>${x.storyTime ? (x.storyTime === 'DAY' ? 'D' : 'N') : dash}</td><td class="pd-t">${val(x.pages)}</td><td>${cast.length ? cast.join(', ') : dash}</td><td>${val(x.location)}</td></tr>`;
+  }).join('');
+  return `<article class="pdoc" lang="en">
+    <header class="pd-head">
+      <div class="pd-left">
+        ${d.company ? `<p class="pd-company">${esc(d.company)}</p>` : ''}
+        <h1 class="pd-title">${t.main ? esc(t.main) : 'Untitled production'}</h1>
+        ${t.sub ? `<p class="pd-sub">${esc(t.sub)}</p>` : ''}
+        ${people.length ? `<dl class="pd-dl">${people.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : ''}
+      </div>
+      <div class="pd-mid">
+        <p class="pd-kicker">Call sheet</p>
+        <p class="pd-call">${call ? `${call.time}<small>${call.period}</small>` : dash}</p>
+        <p class="pd-call-label">General crew call</p>
+      </div>
+      <div class="pd-right">
+        <p class="pd-day">${dayLine}</p>
+        <p class="pd-date">${d.date ? esc(C.formatDate(d.date)) : 'Date not set'}</p>
+        <dl class="pd-dl pd-facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+      </div>
+    </header>
+    <section class="pd-where">
+      <div><p class="pd-label">Unit base</p><p class="pd-big">${val(d.location)}</p></div>
+      <div><p class="pd-label">Nearest hospital</p><p class="pd-big">${val(d.hospital)}</p></div>
+    </section>
+    ${d.notes ? `<section class="pd-box"><p class="pd-label">Notes for the unit</p><p class="pd-pre">${esc(d.notes)}</p></section>` : ''}
+    <section class="pd-sec">
+      <h2 class="pd-h">Shooting schedule<span>${plural(scenes.length, 'scene', 'scenes')}${totalPages ? `, ${C.formatPages(totalPages)} pages` : ''}</span></h2>
+      ${scenes.length ? `<table class="pd-table pd-scenes">
+        <colgroup><col class="c-time"><col class="c-sc"><col><col class="c-ie"><col class="c-dn"><col class="c-pg"><col class="c-cast"><col class="c-loc"></colgroup>
+        <thead><tr><th>Time</th><th>Sc.</th><th>Set and description</th><th>I/E</th><th>D/N</th><th>Pages</th><th>Cast</th><th>Location</th></tr></thead>
+        <tbody>${sceneRows}</tbody>
+        ${totalPages ? `<tfoot><tr><td colspan="5">Total pages</td><td class="pd-t">${C.formatPages(totalPages)}</td><td colspan="2"></td></tr></tfoot>` : ''}
+      </table>` : '<p class="pd-empty">No scenes on this sheet yet.</p>'}
+    </section>
+    <section class="pd-sec">
+      <h2 class="pd-h">Cast<span>${plural(st.cast.length, 'artist', 'artists')}</span></h2>
+      ${st.cast.length ? `<table class="pd-table pd-cast">
+        <colgroup><col class="c-id"><col><col><col class="c-t"><col class="c-t"><col class="c-t"><col class="c-scs"></colgroup>
+        <thead><tr><th>#</th><th>Artist</th><th>Character</th><th>Call</th><th>H/MU</th><th>On set</th><th>Scenes</th></tr></thead>
+        <tbody>${castRows}</tbody>
+      </table>` : '<p class="pd-empty">No cast on this sheet yet.</p>'}
+    </section>
+    ${sceneNotes.length ? `<section class="pd-sec">
+      <h2 class="pd-h">Department notes</h2>
+      <table class="pd-table pd-notes"><colgroup><col class="c-sc"><col></colgroup><thead><tr><th>Sc.</th><th>Props, costume, art, safety</th></tr></thead>
+      <tbody>${sceneNotes.map(x => `<tr><td class="pd-num"><strong>${esc(x.number)}</strong></td><td>${esc(x.notes)}</td></tr>`).join('')}</tbody></table>
+    </section>` : ''}
+    <footer class="pd-foot"><span>${t.main ? esc(t.main) + ', ' : ''}${d.dayNumber ? `Day ${esc(d.dayNumber)} call sheet` : 'Call sheet'}</span><span>Printed ${esc(C.formatStamp(new Date().toISOString()))} with Evide</span></footer>
+  </article>`;
+}
+
 function printSheet() {
   const st = route.name === 'shared' && shared?.state ? shared.state : state;
   const root = $('#print-root');
-  root.innerHTML = sheetDoc(st, { mode: 'print' }) + `<p class="print-foot">Made with Evide. Printed ${esc(C.formatStamp(new Date().toISOString()))}.</p>`;
+  root.innerHTML = printDoc(st);
+  const prevTitle = document.title;
+  const t = C.splitTitle(st.day.title);
+  document.title = [t.sub || t.main || 'Call sheet', st.day.dayNumber ? `Day ${st.day.dayNumber}` : '', st.day.date].filter(Boolean).join(' ').replace(/[\\/:*?"<>|]+/g, '-');
   window.print();
+  setTimeout(() => { document.title = prevTitle; }, 0);
 }
 window.addEventListener('afterprint', () => { $('#print-root').innerHTML = ''; });
 
 /* ---------- more menu ---------- */
 function openMore() {
+  const onList = route.name === 'sheets';
   openSheet({
     title: 'More',
     cls: 'sheet-menu',
     body: `<div class="menu">
-      <button type="button" class="menu-item" data-m="demo">${icon('rotate-ccw', 20)}<span><strong>Restore demo day</strong><span>The sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali)</span></span></button>
-      <button type="button" class="menu-item" data-m="paste">${icon('clipboard-paste', 20)}<span><strong>Paste scene list</strong><span>Turn your one-line order into scenes</span></span></button>
-      <button type="button" class="menu-item" data-m="print">${icon('printer', 20)}<span><strong>Print or save PDF</strong><span>A clean paper copy of the sheet</span></span></button>
-      <button type="button" class="menu-item is-danger" data-m="clear">${icon('trash-2', 20)}<span><strong>Clear everything</strong><span>Start a blank day on this device</span></span></button>
+      <button type="button" class="menu-item" data-m="new">${icon('file-plus-2', 20)}<span><strong>New call sheet</strong><span>A blank sheet. Your other sheets stay as they are.</span></span></button>
+      ${onList ? '' : `<button type="button" class="menu-item" data-m="next">${icon('calendar-plus', 20)}<span><strong>New sheet for the next day</strong><span>Keeps this production, colour and cast names</span></span></button>
+      <button type="button" class="menu-item" data-m="paste">${icon('clipboard-paste', 20)}<span><strong>Paste or speak a scene list</strong><span>Turn your one-line order into scenes</span></span></button>
+      <button type="button" class="menu-item" data-m="print">${icon('printer', 20)}<span><strong>Print or save PDF</strong><span>The standard call sheet layout, on A4 or Letter</span></span></button>`}
+      <button type="button" class="menu-item" data-m="demo">${icon('rotate-ccw', 20)}<span><strong>Add the demo sheet</strong><span>The sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali), as a new sheet</span></span></button>
+      ${onList ? '' : `<button type="button" class="menu-item is-danger" data-m="clear">${icon('trash-2', 20)}<span><strong>Clear this sheet</strong><span>Empties the day, scenes and cast of the open sheet</span></span></button>`}
     </div>
-    <p class="menu-foot">Evide keeps your sheet in this browser only. Nothing is uploaded.</p>`,
+    <p class="menu-foot">Evide keeps your sheets in this browser only. Nothing is uploaded.</p>`,
     onMount: sh => sh.addEventListener('click', async e => {
       const b = e.target.closest('[data-m]');
       if (!b) return;
       const m = b.dataset.m;
-      if (m === 'demo') loadDemo();
+      if (m === 'new') newSheet();
+      if (m === 'next') newSheet({ from: state, message: 'New sheet for the next day' });
+      if (m === 'demo') newSheet({ demo: true, message: 'Demo sheet added' });
       if (m === 'paste') openPaste();
       if (m === 'print') { await closeSheet(); printSheet(); }
       if (m === 'clear') clearAll();
@@ -1199,24 +1661,8 @@ function hasData() {
   return !!(d.title || d.date || d.location || d.generalCall || d.notes || state.scenes.length || state.cast.length);
 }
 
-async function loadDemo() {
-  if (hasData()) {
-    const ok = await confirmSheet({ title: 'Restore the demo day?', body: 'The Minnal Murali demo day replaces what is on this device now. You can undo right after.', confirm: 'Restore demo day', ic: 'rotate-ccw' });
-    if (!ok) return;
-  } else if (dlg().open) await closeSheet();
-  dismissUndoToasts();
-  const before = structuredClone(state);
-  state = C.demoState();
-  persist();
-  personId = null;
-  go('sheet');
-  renderAll();
-  cascade($('#main'));
-  toast('Demo day restored', { actionLabel: 'Undo', onAction: () => restore(before) });
-}
-
 async function clearAll() {
-  const ok = await confirmSheet({ title: 'Clear everything?', body: 'This removes the day, all scenes and all cast from this device. You can undo right after.', confirm: 'Clear everything', danger: true });
+  const ok = await confirmSheet({ title: 'Clear this sheet?', body: 'This empties the day, all scenes and all cast of the open sheet. Your other sheets stay. You can undo right after.', confirm: 'Clear this sheet', danger: true });
   if (!ok) return;
   dismissUndoToasts();
   const before = structuredClone(state);
@@ -1230,22 +1676,8 @@ async function clearAll() {
 
 async function saveSharedCopy() {
   if (!shared?.state) return;
-  if (hasData()) {
-    const ok = await confirmSheet({ title: 'Replace your sheet?', body: 'Saving this copy replaces the sheet on this device. You can undo right after.', confirm: 'Save copy', ic: 'download' });
-    if (!ok) return;
-  }
-  dismissUndoToasts();
   pendingDemo = false;
-  const before = structuredClone(state);
-  const map = new Map(shared.state.cast.map(c => [c.id, C.uid()]));
-  state = C.normalizeState({
-    day: { ...shared.state.day },
-    cast: shared.state.cast.map(c => ({ ...c, id: map.get(c.id) })),
-    scenes: shared.state.scenes.map(s => ({ ...s, id: C.uid(), castIds: s.castIds.map(x => map.get(x)).filter(Boolean) }))
-  });
-  persist();
-  go('sheet');
-  toast('Copy saved. You can edit it now.', { actionLabel: 'Undo', onAction: () => restore(before) });
+  await newSheet({ copy: shared.state, message: 'Saved as a new sheet. You can edit it now.' });
 }
 
 /* ============ toasts ============ */
@@ -1299,8 +1731,13 @@ document.addEventListener('click', e => {
     case 'share': openShare(); break;
     case 'print': printSheet(); break;
     case 'more': openMore(); break;
-    case 'demo': loadDemo(); break;
+    case 'demo': newSheet({ demo: true, message: 'Demo sheet added' }); break;
     case 'save-copy': saveSharedCopy(); break;
+    case 'new-sheet': newSheet(); break;
+    case 'open-sheet': if (!a.closest('.is-dragging-card')) openSheetById(id); break;
+    case 'sheet-menu': openSheetMenu(id); break;
+    case 'clear-search': ui.sheetQuery = ''; saveUi(); renderMain(); break;
+    case 'color': setSheetColor(a.dataset.hex); break;
     case 'person': {
       const list = $('#main [data-flip]');
       const rects = list ? captureRects(list) : null;
@@ -1351,9 +1788,15 @@ window.addEventListener('hashchange', onRoute);
 window.addEventListener('pagehide', flushSave);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
 window.addEventListener('storage', e => {
-  if (e.key !== C.STORAGE_KEY) return;
-  const next = C.loadState(store);
-  if (next.status === 'ok' || next.status === 'empty') { state = next.state; renderAll(); toast('Updated from another tab'); }
+  if (e.key !== C.LIBRARY_KEY) return;
+  const next = C.loadLibrary(store);
+  if (next.status !== 'ok') return;
+  const keep = lib.activeId;
+  lib = next.lib;
+  if (lib.sheets.some(x => x.id === keep)) lib.activeId = keep;
+  state = C.activeSheet(lib)?.state || C.emptyState();
+  renderAll();
+  toast('Updated from another tab');
 });
 let lastWide = isWide();
 let lastPane = hasPreviewPane();
@@ -1369,6 +1812,7 @@ function boot() {
   // First visit: open with the Minnal Murali demo day already filled in.
   // Someone opening a shared link sees that sheet; their own Evide gets the demo when they go to it.
   if (loaded.status === 'empty') pendingDemo = true;
+  if (loaded.status === 'migrated') writeLibrary({ touch: false });
   if (pendingDemo && !location.hash.startsWith('#/s/')) useDemoOnce();
   if (!location.hash) history.replaceState(null, '', '#/' + (C.dayIsReady(state.day) ? 'sheet' : 'day'));
   route = { name: '' };

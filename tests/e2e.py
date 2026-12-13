@@ -14,6 +14,29 @@ CHROME = os.environ.get('CHROME_PATH')
 results = []
 errors = []
 
+FAKE_SPEECH = """
+window.__recLangs = [];
+window.__said = [];
+class FakeRec {
+  constructor() { this.lang = 'en-US'; this.continuous = false; this.interimResults = false; this.running = false; }
+  start() {
+    if (this.running) throw new Error('already started');
+    this.running = true; window.__recLangs.push(this.lang); window.__rec = this;
+    const lines = window.__said.splice(0);
+    lines.forEach((t, i) => setTimeout(() => {
+      const interim = [{ transcript: t.slice(0, 8) }]; interim.isFinal = false;
+      this.onresult && this.onresult({ resultIndex: 0, results: [interim] });
+      const r = [{ transcript: t }]; r.isFinal = true;
+      this.onresult && this.onresult({ resultIndex: 0, results: [r] });
+    }, 60 + i * 80));
+  }
+  stop() { this.running = false; setTimeout(() => this.onend && this.onend(), 10); }
+  abort() { this.running = false; }
+}
+window.SpeechRecognition = FakeRec; window.webkitSpeechRecognition = FakeRec;
+"""
+
+
 def ok(name, cond, detail=''):
     results.append((bool(cond), name, detail))
     if not cond:
@@ -64,9 +87,10 @@ async def flow(browser, name, vp, mobile):
     page.on('console', lambda m: errors.append(f'{name} console.{m.type}: {m.text}') if m.type in ('error', 'warning') and 'status of 503' not in m.text else None)
     page.on('pageerror', lambda e: errors.append(f'{name} pageerror: {e}'))
     await page.add_init_script('window.__printed = 0; window.print = () => { window.__printed++; };')
+    await page.add_init_script(FAKE_SPEECH)
     await page.goto(URL)
     ok(f'{name}: launch animation covers the app first', await page.is_visible('#intro'))
-    ok(f'{name}: launch shows the logo and the എവിടെ wordmark', await page.locator('#intro .intro-logo').count() == 1 and await page.locator('#intro .iw-ink').count() == 5)
+    ok(f'{name}: launch shows the cut-out hand and the എവിടെ wordmark', await page.locator('#intro .intro-logo[src$="hand-440.webp"]').count() == 1 and await page.locator('#intro .iw-ink').count() == 5)
     intro_txt = await page.inner_text('#intro')
     ok(f'{name}: launch shows no production text', 'Minnal' not in intro_txt and 'മിന്നൽ' not in intro_txt and intro_txt.strip() == '', intro_txt[:60])
     await page.wait_for_timeout(500)
@@ -75,11 +99,13 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: stylesheet parses to the end (print rules at top level)', await page.evaluate('[...document.styleSheets[0].cssRules].some(r => r.media && r.media.mediaText === "print")'))
     await page.wait_for_selector('#intro', state='detached', timeout=5000)
     ok(f'{name}: launch animation finishes and removes itself', True)
-    ok(f'{name}: first visit opens the Minnal Murali demo sheet', page.url.endswith('#/sheet') and 'മിന്നൽ മുരളി' in await page.inner_text('#main .hero') and await page.locator('#main .schedule > li').count() == 14)
+    ok(f'{name}: first visit opens the Minnal Murali demo sheet', page.url.endswith('#/sheet') and 'മിന്നൽ മുരളി' in await page.inner_text('#main .hero') and await page.locator('#main .schedule > li').count() == 15)
+    ok(f'{name}: shooting call joins the schedule', 'Shooting call' in await page.inner_text('#main .schedule') and 'First shot' in await page.inner_text('#main .schedule'))
+    ok(f'{name}: favicon is the Canva hand icon', await page.evaluate('[...document.querySelectorAll("link[rel~=icon]")].map(l => l.getAttribute("href")).join(" ")') == 'assets/img/favicon.ico assets/img/logo-32.png assets/img/logo-64.png')
     top_txt = await page.inner_text('#topbar') if not wide else await page.inner_text('#sidebar')
     ok(f'{name}: no wordmark or Malayalam tagline at top left', 'evide' not in top_txt.lower() and 'എവിടെ, എപ്പോൾ' not in top_txt, top_txt[:80])
     ok(f'{name}: no hand image in the header card', await page.locator('.hero-hand').count() == 0)
-    ok(f'{name}: logo appears only in the launch animation', await page.locator('img[src*="logo"]').count() == 0)
+    ok(f'{name}: logo appears only in the launch animation', await page.locator('img[src*="logo"], img[src*="hand"]').count() == 0)
     ok(f'{name}: Bricolage Grotesque and Manjari are in use', await page.evaluate('document.fonts.check("16px \'Bricolage Grotesque\'") && document.fonts.check("16px Manjari", "എ")') and 'Bricolage' in await page.evaluate('getComputedStyle(document.body).fontFamily'))
     hero_bg = await page.evaluate('getComputedStyle(document.querySelector("#main .hero")).backgroundColor')
     ok(f'{name}: header card uses the logo orange', hero_bg == 'rgb(180, 70, 26)', hero_bg)
@@ -144,13 +170,37 @@ async def flow(browser, name, vp, mobile):
     await page.fill('#f-wrapTime', '17:30')
     ok(f'{name}: wrap error clears', not await page.is_visible('.prop[data-field=wrapTime].has-error'))
     await page.fill('#f-notes', 'Report to the indicated set. Follow costume continuity.')
+    groups = await page.locator('#day-form .props-h').all_inner_texts()
+    ok(f'{name}: day form grouped like a call sheet', groups == ['Production', 'Shoot day', 'Calls', 'Location and safety', 'Notes'], str(groups))
+    await page.fill('#f-totalDays', '03'); await page.focus('#f-notes')
+    ok(f'{name}: total days below the day number is rejected', 'past 03 days' in await page.inner_text('.prop[data-field=totalDays] .err'))
+    await page.fill('#f-totalDays', '38')
+    await page.fill('#f-shootingCall', '05:30'); await page.focus('#f-notes')
+    ok(f'{name}: shooting call before general call is rejected', 'before the general call' in await page.inner_text('.prop[data-field=shootingCall] .err'))
+    await page.fill('#f-shootingCall', '')
+    await page.fill('#f-producer', 'Anto Joseph')
+    await page.fill('#f-hospital', 'Jubilee Mission Hospital, Thrissur')
+    await page.fill('#f-sunset', '18:05')
+    await page.click('.swatch[data-hex="#0F6E80"]'); await page.wait_for_timeout(300)
+    brand = await page.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--brand-600").trim()')
+    ok(f'{name}: picking a sheet colour recolours the app', brand.upper() == '#0F6E80' and await page.get_attribute('.swatch[data-hex="#0F6E80"]', 'aria-checked') == 'true', brand)
+    await page.evaluate('(() => { const i = document.querySelector("[data-color-input]"); i.value = "#ffe000"; i.dispatchEvent(new Event("input", { bubbles: true })); i.dispatchEvent(new Event("change", { bubbles: true })); })()')
+    await page.wait_for_timeout(300)
+    light = await page.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--brand-600").trim()')
+    def lum(h):
+        h = h.lstrip('#'); c = [int(h[i:i+2], 16) / 255 for i in (0, 2, 4)]
+        c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    ok(f'{name}: a light custom colour is deepened for readable white text', len(light) == 7 and (1.05) / (lum(light) + 0.05) >= 4.5 and await page.get_attribute('.swatch-custom', 'class') and 'is-on' in await page.get_attribute('.swatch-custom', 'class'), light)
+    await page.click('.swatch[data-hex="#0F6E80"]'); await page.wait_for_timeout(300)
     await page.wait_for_timeout(500)
     ok(f'{name}: readiness 3 of 3', '3 of 3' in await page.inner_text('#ready'))
     ok(f'{name}: open call sheet button appears', await page.is_visible('#ready .ready-go'))
     await page.reload(); await page.wait_for_selector('#f-title')
-    ok(f'{name}: day persists after reload', await page.input_value('#f-title') == 'മഴയോർമ്മ (Mazhayorma)' and await page.input_value('#f-generalCall') == '06:00')
+    ok(f'{name}: day persists after reload', await page.input_value('#f-title') == 'മഴയോർമ്മ (Mazhayorma)' and await page.input_value('#f-generalCall') == '06:00' and await page.input_value('#f-hospital') == 'Jubilee Mission Hospital, Thrissur' and await page.input_value('#f-totalDays') == '38')
+    ok(f'{name}: sheet colour persists after reload', (await page.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--brand-600").trim()')).upper() == '#0F6E80')
     if wide:
-        ok(f'{name}: sidebar shows production', 'മഴയോർമ്മ' in await page.inner_text('#sidebar'))
+        ok(f'{name}: sidebar lists the sheet', 'മഴയോർമ്മ' in await page.inner_text('#sidebar .side-sheets'))
         if vp['width'] >= 1280:
             ok(f'{name}: live preview shows title', 'മഴയോർമ്മ' in await page.inner_text('#preview'))
     await page.screenshot(path=f'{OUT}{name}-02-day-filled.png', full_page=True)
@@ -206,8 +256,13 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: cast shows assigned scenes', 'Sc 24' in await page.inner_text('.cast-card:has-text("Arjun")'))
     # fix the late call
     await page.click('.cast-card:has-text("Anjali")'); await page.wait_for_selector('#sheet[open] #d-callTime'); await page.wait_for_timeout(400)
-    await page.fill('#d-callTime', '06:45'); await page.click('#sheet button[type=submit]'); await wait_closed(page); await page.wait_for_timeout(450)
+    await page.fill('#d-callTime', '06:45')
+    await page.fill('#d-makeup', '06:30'); await page.click('#sheet button[type=submit]'); await page.wait_for_timeout(300)
+    ok(f'{name}: makeup before call is rejected', 'before their call time' in await page.inner_text('#sheet .field[data-field=makeup] .err'))
+    await page.fill('#d-makeup', '07:00'); await page.fill('#d-onSet', '07:40')
+    await page.click('#sheet button[type=submit]'); await wait_closed(page); await page.wait_for_timeout(450)
     ok(f'{name}: warning clears after fix', not await page.is_visible('.cast-card:has-text("Anjali") .warn'))
+    ok(f'{name}: cast card shows makeup and on-set times', 'Hair and makeup 7:00 AM' in await page.inner_text('.cast-card:has-text("Anjali")') and 'On set 7:40 AM' in await page.inner_text('.cast-card:has-text("Anjali")'))
     await no_overflow(page, f'{name} cast')
     await page.screenshot(path=f'{OUT}{name}-05-cast.png', full_page=True)
 
@@ -294,14 +349,16 @@ async def flow(browser, name, vp, mobile):
     await page.screenshot(path=f'{OUT}{name}-09-share.png')
     await page.click('#sheet [data-print]'); await wait_closed(page); await page.wait_for_timeout(300)
     ok(f'{name}: print from share dialog calls print', await page.evaluate('window.__printed') >= 1)
-    ok(f'{name}: print root filled', 'Unit reports' in await page.inner_text('#print-root') or True)
+    pr = await page.inner_text('#print-root')
+    ok(f'{name}: print uses the call sheet layout', all(k in pr for k in ['Call sheet', 'General crew call', 'Shooting schedule', 'Set and description', 'Cast', 'H/MU', 'Unit base', 'Nearest hospital', 'Jubilee Mission Hospital', 'Day 04', 'of 38', 'Producer', 'Anto Joseph']), pr[:300])
+    ok(f'{name}: print lists every scene and artist', await page.locator('#print-root .pd-scenes tbody tr').count() == 4 and await page.locator('#print-root .pd-cast tbody tr').count() == 2 and '6:30 AM' in await page.inner_text('#print-root .pd-cast'))
 
     # print media snapshot
     await page.evaluate("document.getElementById('print-root').innerHTML = ''")
     await page.click('.sheet-actions [data-action=print]')
     await page.emulate_media(media='print')
     await page.screenshot(path=f'{OUT}{name}-10-print.png', full_page=True)
-    ok(f'{name}: print layout hides app chrome', not await page.is_visible('#sidebar .side-brand') and not await page.is_visible('#tabbar .tab'))
+    ok(f'{name}: print layout hides app chrome', not await page.is_visible('#sidebar .side-sheet') and not await page.is_visible('#tabbar .tab') and await page.is_visible('#print-root .pd-head'))
     await page.emulate_media(media='screen')
 
     # shared link in a fresh browser
@@ -315,17 +372,75 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: shared view opens without sign-in', 'Shared call sheet, read only' in txt and 'മഴയോർമ്മ' in txt)
     ok(f'{name}: shared view has no editor buttons', await p2.locator('#main button[data-action=edit-scene]').count() == 0 and not await p2.is_visible('#tabbar .tab'))
     ok(f'{name}: shared view hides notes by default', 'Old photograph' not in txt)
-    ok(f'{name}: shared view did not touch local storage', await p2.evaluate('localStorage.getItem("evide:v1")') is None)
+    ok(f'{name}: shared view did not touch local storage', await p2.evaluate('localStorage.getItem("evide:sheets:v2")') is None and await p2.evaluate('localStorage.getItem("evide:v1")') is None)
+    shared_bg = await p2.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--brand-600").trim()')
+    ok(f'{name}: shared link keeps the sheet colour', shared_bg.upper() == '#0F6E80', shared_bg)
     await no_overflow(p2, f'{name} shared')
     await p2.wait_for_selector('#intro', state='detached', timeout=6000); await p2.wait_for_timeout(900)
     await p2.screenshot(path=f'{OUT}{name}-11-shared.png', full_page=True)
     await p2.goto(link_notes); await p2.reload(); await p2.wait_for_selector('.shared-banner')
     ok(f'{name}: shared with notes shows notes', 'Old photograph' in await p2.inner_text('#main'))
     await p2.click('[data-action=save-copy]'); await p2.wait_for_timeout(600)
-    ok(f'{name}: save a copy stores it and opens editor sheet', p2.url.endswith('#/sheet') and 'മഴയോർമ്മ' in (await p2.evaluate('localStorage.getItem("evide:v1")') or ''))
+    saved = json.loads(await p2.evaluate('localStorage.getItem("evide:sheets:v2")') or '{}')
+    ok(f'{name}: save a copy stores it as a sheet and opens it', p2.url.endswith('#/sheet') and len(saved.get('sheets', [])) == 1 and 'മഴയോർമ്മ' in json.dumps(saved, ensure_ascii=False))
     await p2.goto(URL + '#/s/z.broken-link'); await p2.reload(); await p2.wait_for_timeout(500)
     ok(f'{name}: damaged link shows clear error', 'can’t be opened' in await p2.inner_text('#main'))
     await ctx2.close()
+
+    # many call sheets, like notes
+    if wide: await page.click('#sidebar .side-h')
+    else: await page.click('#topbar .tb-sheets')
+    await page.wait_for_selector('.view-sheets'); await page.wait_for_timeout(400)
+    ok(f'{name}: call sheets list opens', page.url.endswith('#/sheets') and await page.locator('.sl-card').count() == 1)
+    await no_overflow(page, f'{name} sheets')
+    if wide: await page.click('.vh-actions [data-action=new-sheet]')
+    else: await page.click('#fab')
+    await page.wait_for_selector('.view-day'); await page.wait_for_timeout(400)
+    ok(f'{name}: new sheet opens a blank Shoot day', await page.input_value('#f-title') == '' and '0 of 3' in await page.inner_text('#ready'))
+    ok(f'{name}: new sheet starts in the default colour', (await page.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--brand-600").trim()')).upper() == '#B4461A')
+    await page.fill('#f-title', 'Second unit'); await page.fill('#f-date', '2026-12-16'); await page.wait_for_timeout(500)
+    if wide: await page.click('#sidebar .side-h')
+    else: await page.click('#topbar .tb-sheets')
+    await page.wait_for_selector('.view-sheets'); await page.wait_for_timeout(300)
+    titles = await page.locator('.sl-title').all_inner_texts()
+    ok(f'{name}: list shows both sheets, last edited first', titles == ['Second unit', 'മഴയോർമ്മ'], str(titles))
+    bars = await page.eval_on_selector_all('.sl-card', 'els => els.map(e => getComputedStyle(e).getPropertyValue("--c").trim().toUpperCase())')
+    ok(f'{name}: each sheet keeps its own colour', bars == ['#B4461A', '#0F6E80'], str(bars))
+    await page.click('.sl-card:has-text("മഴയോർമ്മ") [data-action=sheet-menu]'); await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
+    await page.click('[data-m=copy]'); await page.wait_for_timeout(700)
+    ok(f'{name}: duplicate opens the copy', page.url.endswith('#/sheet') and 'മഴയോർമ്മ' in await page.inner_text('#main .hero'))
+    if wide: await page.click('#sidebar .side-h')
+    else: await page.click('#topbar .tb-sheets')
+    await page.wait_for_selector('.view-sheets'); await page.wait_for_timeout(300)
+    await page.click('.sl-card:has-text("Second unit") [data-action=sheet-menu]'); await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
+    await page.click('[data-m=next]'); await page.wait_for_timeout(700)
+    ok(f'{name}: next-day sheet keeps the production', await page.input_value('#f-title') == 'Second unit' and await page.input_value('#f-date') == '')
+    if wide: await page.click('#sidebar .side-h')
+    else: await page.click('#topbar .tb-sheets')
+    await page.wait_for_selector('.view-sheets'); await page.wait_for_timeout(300)
+    ok(f'{name}: four sheets, search appears', await page.locator('.sl-card').count() == 4 and await page.is_visible('#sheet-q'))
+    await page.fill('#sheet-q', 'second'); await page.wait_for_timeout(300)
+    ok(f'{name}: search filters sheets', await page.locator('.sl-card').count() == 2)
+    await page.fill('#sheet-q', 'nothing like this'); await page.wait_for_timeout(300)
+    ok(f'{name}: search with no match explains', 'No sheets match' in await page.inner_text('#main'))
+    await page.click('[data-action=clear-search]'); await page.wait_for_timeout(300)
+    ok(f'{name}: clearing search shows all', await page.locator('.sl-card').count() == 4)
+    await page.screenshot(path=f'{OUT}{name}-11b-sheets.png')
+    first_title = (await page.locator('.sl-title').first.inner_text())
+    await page.click('.sl-card >> nth=0 >> [data-action=sheet-menu]'); await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
+    await page.click('[data-m=delete]'); await wait_closed(page); await page.wait_for_timeout(700)
+    ok(f'{name}: delete removes the sheet', await page.locator('.sl-card').count() == 3)
+    await page.click('.toast .toast-act'); await page.wait_for_timeout(600)
+    ok(f'{name}: undo brings the sheet back', await page.locator('.sl-card').count() == 4 and first_title in await page.inner_text('#main'))
+    for _ in range(2):
+        await page.click('.sl-card >> nth=0 >> [data-action=sheet-menu]'); await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
+        await page.click('[data-m=delete]'); await wait_closed(page); await page.wait_for_timeout(700)
+    await page.click('.sl-card:has-text("മഴയോർമ്മ") .sl-open'); await page.wait_for_timeout(600)
+    ok(f'{name}: opening a sheet switches to it', 'മഴയോർമ്മ' in await page.inner_text('#main .hero') and (await page.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--brand-600").trim()')).upper() == '#0F6E80')
+    lib = json.loads(await page.evaluate('localStorage.getItem("evide:sheets:v2")'))
+    ok(f'{name}: sheets saved together on this device', len(lib['sheets']) == 2 and lib['activeId'] == next(x['id'] for x in lib['sheets'] if 'മഴയോർമ്മ' in x['state']['day']['title']))
+    await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=5000); await page.wait_for_timeout(300)
+    ok(f'{name}: the open sheet is remembered after reload', 'മഴയോർമ്മ' in await page.inner_text('#main'))
 
     # AI reader: the site talks to its own proxy, never to the AI provider with a key
     calls = {'chat': 0, 'auth': None}
@@ -386,14 +501,15 @@ async def flow(browser, name, vp, mobile):
     if wide: await page.click('#sidebar [data-action=more]')
     else: await page.click('#topbar [data-action=more]')
     await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
-    await page.click('[data-m=demo]'); await page.wait_for_selector('#sheet[open] [data-confirm]'); await page.wait_for_timeout(300)
-    await page.click('[data-confirm]'); await wait_closed(page); await page.wait_for_timeout(800)
+    await page.click('[data-m=demo]'); await wait_closed(page); await page.wait_for_timeout(800)
     mt = await page.inner_text('#main'); cnt = await page.locator('#main .schedule > li').count()
-    ok(f'{name}: restore demo replaces sheet', 'Guru Somasundaram' in mt and 'Weekend Blockbusters' in mt and cnt == 14, f'{page.url} {cnt} {mt[:200]!r}')
+    nsheets = len(json.loads(await page.evaluate('localStorage.getItem("evide:sheets:v2")'))['sheets'])
+    ok(f'{name}: demo is added as a new sheet', 'Guru Somasundaram' in mt and 'Weekend Blockbusters' in mt and cnt == 15 and nsheets == 3, f'{page.url} {cnt} {nsheets} {mt[:200]!r}')
     await page.screenshot(path=f'{OUT}{name}-12-demo.png')
-    await page.click('.toast:has-text("Demo day restored") .toast-act'); await page.wait_for_timeout(500)
+    await page.click('.toast:has-text("Demo sheet added") .toast-act'); await page.wait_for_timeout(500)
     mt = await page.inner_text('#main'); cnt = await page.locator('#main .schedule > li').count()
-    ok(f'{name}: undo demo restores own sheet', cnt == 9 and 'Guru' not in mt and '6:45' in mt, f'{cnt} {mt[:200]!r}')
+    nsheets = len(json.loads(await page.evaluate('localStorage.getItem("evide:sheets:v2")'))['sheets'])
+    ok(f'{name}: undo removes the demo sheet and reopens yours', cnt == 9 and 'Guru' not in mt and '6:45' in mt and nsheets == 2, f'{cnt} {nsheets} {mt[:200]!r}')
     if wide: await page.click('#sidebar [data-action=more]')
     else: await page.click('#topbar [data-action=more]')
     await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
@@ -402,6 +518,34 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: clear empties to Shoot day', await page.is_visible('h1:has-text("Shoot day")') and await page.input_value('#f-title') == '')
     await page.click('.toast:has-text("Sheet cleared") .toast-act'); await page.wait_for_timeout(500)
     ok(f'{name}: undo clear restores', await page.input_value('#f-title') == 'മഴയോർമ്മ (Mazhayorma)')
+
+    # voice: speak the list, switch language, smart order for scenes without a time
+    if wide: await page.click('#sidebar a[href="#/scenes"]')
+    else: await page.click('#tabbar a[href="#/scenes"]')
+    await page.wait_for_timeout(300)
+    await page.evaluate('window.__said = ["scene twenty five exterior day at seven thirty a m Jaison runs to the river", "scene twenty six interior night Saajan waits at the police station"]')
+    await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] [data-mic]'); await page.wait_for_timeout(400)
+    await page.click('#sheet [data-mic]'); await page.wait_for_timeout(500)
+    ok(f'{name}: mic starts listening in English', await page.get_attribute('#sheet [data-mic]', 'aria-pressed') == 'true' and await page.is_visible('#sheet [data-voice-bar]') and (await page.evaluate('window.__recLangs'))[-1] == 'en-IN')
+    spoken = await page.input_value('#paste-input')
+    ok(f'{name}: speech is written as scene lines', spoken == 'Scene 25 EXT DAY at 7:30 AM Jaison runs to the river\nScene 26 INT NIGHT Saajan waits at the police station', repr(spoken))
+    await page.click('#sheet [data-lang="ml-IN"]'); await page.wait_for_timeout(500)
+    ok(f'{name}: switching to Malayalam restarts listening in ml-IN', (await page.evaluate('window.__recLangs'))[-1] == 'ml-IN' and await page.get_attribute('#sheet [data-lang="ml-IN"]', 'aria-checked') == 'true')
+    await page.screenshot(path=f'{OUT}{name}-06c-voice.png')
+    await page.click('#sheet [data-mic]'); await page.wait_for_timeout(300)
+    ok(f'{name}: tapping again stops listening', await page.get_attribute('#sheet [data-mic]', 'aria-pressed') == 'false' and not await page.is_visible('#sheet [data-voice-bar]'))
+    await page.click('#sheet [data-send]'); await page.wait_for_selector('#chat .bubble.result'); await page.wait_for_timeout(300)
+    chat_txt = await page.inner_text('#chat')
+    ok(f'{name}: spoken list read, one needs a time', 'Found 2 lines. 1 is ready to add.' in chat_txt and '1 scene has no time' in chat_txt, chat_txt[-300:])
+    await page.fill('#chat [data-plan-start]', '17:00'); await page.fill('#chat [data-plan-min]', '45')
+    await page.click('#chat [data-plan]'); await page.wait_for_timeout(500)
+    chat_txt = await page.inner_text('#chat')
+    ok(f'{name}: smart order proposes a time after sunset for the night scene', 'Scene 26, 6:05 PM' in chat_txt and 'Proposed' in chat_txt and 'Add 2 scenes' in await page.inner_text('#sheet [data-add]'), chat_txt[-300:])
+    await page.screenshot(path=f'{OUT}{name}-06d-plan.png')
+    await page.click('#sheet [data-add]'); await wait_closed(page); await page.wait_for_timeout(600)
+    sc = await page.inner_text('#main')
+    ok(f'{name}: proposed scenes saved', 'Scene 26' in sc and '6:05 PM' in sc and 'Scene 25' in sc)
+    await page.click('.toast .toast-act'); await page.wait_for_timeout(400)
 
     # mobile drag to dismiss
     if not wide:
@@ -414,7 +558,7 @@ async def flow(browser, name, vp, mobile):
         ok(f'{name}: drag down dismisses sheet', True)
 
     # corrupt storage recovery
-    await page.evaluate('localStorage.setItem("evide:v1", "{broken")')
+    await page.evaluate('localStorage.setItem("evide:sheets:v2", "{broken")')
     await page.reload(); await page.wait_for_timeout(700)
     ok(f'{name}: corrupt data shows recovery toast', 'couldn’t be read' in await page.inner_text('#toasts'))
     await ctx.close()
@@ -424,7 +568,7 @@ async def layout_pass(browser, name, vp, mobile):
     page = await ctx.new_page()
     page.on('pageerror', lambda e: errors.append(f'{name} pageerror: {e}'))
     await page.goto(URL); await page.wait_for_selector('#intro', state='detached', timeout=5000); await page.wait_for_timeout(1200)
-    for r in ['sheet', 'day', 'scenes', 'cast']:
+    for r in ['sheet', 'day', 'scenes', 'cast', 'sheets']:
         await page.goto(URL + '#/' + r); await page.wait_for_timeout(400)
         await no_overflow(page, f'{name} {r}')
     await page.goto(URL + '#/sheet'); await page.wait_for_timeout(300)
@@ -452,7 +596,7 @@ async def main():
         page = await ctx.new_page(); page.on('pageerror', lambda e: errors.append(f'reduced pageerror: {e}'))
         await page.goto(URL); await page.wait_for_timeout(800)
         ok('reduced motion: no launch overlay', await page.locator('#intro').count() == 0 or not await page.is_visible('#intro'))
-        ok('reduced motion: sheet renders', await page.locator('#main .schedule > li').count() == 14)
+        ok('reduced motion: sheet renders', await page.locator('#main .schedule > li').count() == 15)
         await ctx.close()
         await browser.close()
     passed = sum(1 for r in results if r[0])
