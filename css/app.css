@@ -473,10 +473,10 @@ input::placeholder, textarea::placeholder { color: #9A8775; }
 .hero-credit { font-size: 13px; color: rgba(255, 255, 255, .66); margin-top: 2px; }
 .hero-date { display: inline-flex; align-items: center; gap: 7px; margin-top: 12px; padding: 5px 12px 5px 10px; border-radius: 999px; background: rgba(255, 255, 255, .12); font-size: 14px; font-weight: 500; max-width: 100%; }
 .hero-rule { height: 1px; background: rgba(255, 255, 255, .16); margin: 16px 0 14px; }
-.hero-ww { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.hero-ww { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; }
 .ww-label { font-size: 13px; font-weight: 500; color: var(--cream); }
 .ww-label span { margin-right: 4px; }
-.ww-value { font-size: 20px; font-weight: 600; line-height: 1.3; margin-top: 2px; overflow-wrap: break-word; }
+.ww-value { font-size: clamp(17px, 4.8vw, 20px); font-weight: 600; line-height: 1.3; margin-top: 2px; overflow-wrap: break-word; }
 .ww-time { font-size: clamp(30px, 9vw, 38px); font-weight: 700; line-height: 1.05; color: var(--cream); letter-spacing: -.3px; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .ww-time small { font-size: .55em; font-weight: 600; margin-left: 4px; letter-spacing: 0; }
 .ww-sub { font-size: 13px; color: rgba(255, 255, 255, .72); margin-top: 2px; }
