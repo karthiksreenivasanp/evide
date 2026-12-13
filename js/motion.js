@@ -123,6 +123,7 @@ function onDown(e) {
   const el = e.target.closest && e.target.closest(PHYS);
   if (!el || el.closest('dialog')) return;
   const b = body(el);
+  b.hold = 0;
   b.held = true;
   b.t.s = 0.982;
   const rect = el.getBoundingClientRect();
@@ -177,56 +178,55 @@ export function cascade(root, { start = 0 } = {}) {
 /* ---------- launch sequence ---------- */
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-export async function playIntro({ title = '', meta = '', target = null, onReveal = () => {} } = {}) {
+/**
+ * The icon arrives, എവിടെ is written stroke by stroke (each glyph is revealed by a thick
+ * pen stroke that follows its outline, clipped to the letter), then the cover lifts away.
+ */
+export async function playIntro({ onReveal = () => {} } = {}) {
   const ov = document.getElementById('intro');
   if (!ov) { onReveal(); return; }
   if (reduce()) { ov.remove(); onReveal(); return; }
   ov.classList.add('is-playing');
   const logo = ov.querySelector('.intro-logo');
-  const ring = ov.querySelector('.intro-ring');
-  const text = ov.querySelector('.intro-text');
-  ov.querySelector('.intro-title').textContent = title;
-  ov.querySelector('.intro-meta').textContent = meta;
+  const word = ov.querySelector('.intro-word');
+  const inks = [...ov.querySelectorAll('.iw-ink')];
+  const fills = [...ov.querySelectorAll('.iw-fill path')];
   let skipped = false;
-  let revealed = false;
-  const reveal = () => { if (!revealed) { revealed = true; onReveal(); } };
   const skip = () => { skipped = true; };
   ov.addEventListener('pointerdown', skip, { once: true });
   window.addEventListener('keydown', skip, { once: true });
 
   const ease = 'cubic-bezier(.2,.8,.2,1)';
   logo.animate([
-    { opacity: 0, transform: 'scale(.5) rotate(-16deg)' },
-    { opacity: 1, transform: 'scale(1.08) rotate(3deg)', offset: 0.62 },
-    { opacity: 1, transform: 'scale(1) rotate(0deg)' }
-  ], { duration: 680, easing: ease, fill: 'forwards' });
-  ring.animate([
-    { opacity: 0, transform: 'scale(.7)' },
-    { opacity: 0.6, transform: 'scale(1)', offset: 0.18 },
-    { opacity: 0, transform: 'scale(2.8)' }
-  ], { duration: 1000, delay: 360, easing: ease, fill: 'forwards' });
-  text.animate([{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }], { duration: 460, delay: 320, easing: ease, fill: 'both' });
+    { opacity: 0, transform: 'translateY(14px) scale(.6) rotate(-12deg)' },
+    { opacity: 1, transform: 'translateY(0) scale(1.06) rotate(2deg)', offset: 0.65 },
+    { opacity: 1, transform: 'none' }
+  ], { duration: 640, easing: ease, fill: 'forwards' });
 
-  for (let t = 0; t < 1100 && !skipped; t += 50) await wait(50);
+  const lens = inks.map(p => p.getTotalLength());
+  const total = lens.reduce((a, b) => a + b, 0) || 1;
+  const drawTime = 1150;
+  let at = 360;
+  inks.forEach((p, i) => {
+    const d = Math.max(160, (lens[i] / total) * drawTime);
+    p.style.strokeDasharray = `${lens[i]} ${lens[i]}`;
+    p.style.strokeDashoffset = `${lens[i]}`;
+    p.animate([{ strokeDashoffset: lens[i] }, { strokeDashoffset: 0 }], { duration: d, delay: at, easing: 'cubic-bezier(.45,.05,.4,1)', fill: 'forwards' });
+    at += d * 0.82;
+  });
+  fills.forEach(f => f.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay: at + 60, easing: 'ease-out', fill: 'forwards' }));
 
-  const tr = target && target.getBoundingClientRect();
-  const lr = logo.getBoundingClientRect();
-  const cx = tr && tr.width ? tr.left + tr.width / 2 : window.innerWidth / 2;
-  const cy = tr && tr.height ? tr.top + tr.height / 2 : window.innerHeight / 2;
-  const scale = tr && tr.width ? tr.width / lr.width : 0.3;
-  const dur = skipped ? 260 : 720;
-  reveal();
-  text.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-6px)' }], { duration: Math.min(220, dur), fill: 'forwards' });
-  logo.animate([
-    { transform: 'none', borderRadius: '28px' },
-    { transform: `translate(${cx - (lr.left + lr.width / 2)}px, ${cy - (lr.top + lr.height / 2)}px) scale(${scale})`, borderRadius: '28px' }
-  ], { duration: dur, easing: 'cubic-bezier(.65,0,.2,1)', fill: 'forwards' });
-  const r0 = Math.hypot(Math.max(cx, window.innerWidth - cx), Math.max(cy, window.innerHeight - cy));
-  const end = tr && tr.width ? tr.width / 2 : 0;
-  const shrink = ov.animate([
-    { clipPath: `circle(${r0}px at ${cx}px ${cy}px)` },
-    { clipPath: `circle(${end}px at ${cx}px ${cy}px)` }
-  ], { duration: dur, easing: 'cubic-bezier(.65,0,.2,1)', fill: 'forwards' });
-  try { await shrink.finished; } catch { /* ignore */ }
+  const until = at + 520;
+  for (let t = 0; t < until && !skipped; t += 40) await wait(40);
+
+  const dur = skipped ? 380 : 760;
+  const curve = 'cubic-bezier(.76,0,.24,1)';
+  onReveal();
+  [logo, word].forEach((el, i) => el.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-40px)', opacity: 0 }], { duration: dur * 0.7, delay: i * 40, easing: curve, fill: 'forwards' }));
+  const lift = ov.animate([
+    { transform: 'translateY(0)', borderBottomLeftRadius: '0 0', borderBottomRightRadius: '0 0' },
+    { transform: 'translateY(-100%)', borderBottomLeftRadius: '50% 14vh', borderBottomRightRadius: '50% 14vh' }
+  ], { duration: dur, delay: skipped ? 0 : 120, easing: curve, fill: 'forwards' });
+  try { await lift.finished; } catch { /* ignore */ }
   ov.remove();
 }

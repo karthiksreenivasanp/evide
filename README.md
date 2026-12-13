@@ -3,7 +3,7 @@
 A small call sheet app for Malayalam film shoots. *Evide* means “where” in Malayalam: the sheet tells everyone on the shoot where to be and when.
 
 - **Live app:** https://www.karthiksreenivasanp.social/evide/ (no sign-in; https://karthiksreenivasanp.github.io/evide/ redirects there)
-- **Design:** [Figma file](https://www.figma.com/design/Gdisv5pXUYCXuALdne6pac): color variables, Anek Malayalam text styles, components, phone and laptop screens
+- **Design:** [Figma file](https://www.figma.com/design/Gdisv5pXUYCXuALdne6pac): color variables, text styles, components, phone and laptop screens
 
 | Call sheet | Day view | Edit scene | AI scene reader |
 |---|---|---|---|
@@ -25,7 +25,7 @@ A small call sheet app for Malayalam film shoots. *Evide* means “where” in M
 
 Everything saves automatically in the browser (`localStorage`). Deletes, clears and imports can be undone from the toast.
 
-**Motion.** Opening the link plays a short launch: the app icon pops in over the green, shows the production and day, then the green closes into the icon in the corner and the cards drop into place with a small swing. Every card behaves like a badge hanging from its top edge: it tilts toward the pointer, follows a drag and swings back on springs (`js/motion.js`). A tap still opens the card; a drag does not. Reduced-motion settings turn all of this off.
+**Motion.** Opening the link plays a short launch: the app icon appears on the parchment colour, എവിടെ is written stroke by stroke in the Manjari letterforms, then the cover lifts away and the cards drop into place with a small swing. The icon is shown only here; the app itself uses a plain top bar and sidebar. Every card behaves like a badge hanging from its top edge: it tilts toward the pointer, follows a drag and swings back on springs (`js/motion.js`). A tap still opens the card; a drag does not. Reduced-motion settings turn all of this off.
 
 ### Demo day: മിന്നൽ മുരളി (Minnal Murali)
 
@@ -80,7 +80,7 @@ js/icons.js           Lucide icons, inlined
 js/motion.js          card physics and the launch animation
 js/config.js          site settings; the publish workflow fills in the AI server address
 worker/               the AI server (Cloudflare Worker) that keeps the key secret
-assets/               logo, Anek Malayalam font files
+assets/               app icons, Bricolage Grotesque and Manjari font files
 tests/                unit tests (node:test), browser test (Playwright), live Groq check
 ```
 
@@ -88,7 +88,7 @@ Routing uses the URL hash (`#/day`, `#/scenes`, `#/cast`, `#/sheet`, `#/s/<link>
 
 ## Design
 
-Colors come from the logo: the green felt (`#0C4B22`) and the hand (`#FEA575`). Scenes are marked in the hand’s orange, artist calls in blue and crew calls in green, the same three colors in the list, the day view and the editor. Type is [Anek Malayalam](https://fonts.google.com/specimen/Anek+Malayalam) for both Malayalam and Latin text. Icons are from [Lucide](https://lucide.dev) (ISC licence). Motion respects `prefers-reduced-motion`.
+Colors come from the logo: the parchment (`#FCEFD9`) and the hand’s burnt orange (`#B4461A`). Scenes are marked in amber, artist calls in teal and crew calls in brown, the same three colors in the list, the day view and the editor. Latin text is set in [Bricolage Grotesque](https://fonts.google.com/specimen/Bricolage+Grotesque) and Malayalam in [Manjari](https://smc.org.in/fonts/manjari) by Santhosh Thottingal (both SIL Open Font License). Icons are from [Lucide](https://lucide.dev) (ISC licence). Motion respects `prefers-reduced-motion`.
 
 ## Notes and limits
 

@@ -224,8 +224,6 @@ function prodMeta(st = state) {
   return parts.join(', ') || 'Set the shoot day';
 }
 
-const LOGO = `<img class="brand-logo" src="assets/img/logo-64.png" srcset="assets/img/logo-64.png 1x, assets/img/logo-192.png 3x" alt="" width="40" height="40">`;
-
 function titleBlock(st, cls) {
   const t = C.splitTitle(st.day.title);
   return `<span class="${cls}"><span class="pt-main ${t.main ? '' : 'is-empty'}">${t.main ? esc(t.main) : 'Untitled production'}</span><span class="pt-meta">${esc(prodMeta(st))}</span></span>`;
@@ -234,7 +232,7 @@ function titleBlock(st, cls) {
 function renderChrome() {
   const isShared = route.name === 'shared';
   $('#sidebar').innerHTML = isShared ? '' : `
-    <a class="side-brand" href="#/day" aria-label="Evide: edit the shoot day">${LOGO}${titleBlock(state, 'side-title')}</a>
+    <a class="side-brand" href="#/day" aria-label="Edit the shoot day">${titleBlock(state, 'side-title')}</a>
     <nav class="side-nav" aria-label="Sections">
       ${NAV.map(n => `<a href="#/${n.id}" class="nav-item ${route.name === n.id ? 'is-active' : ''}" ${route.name === n.id ? 'aria-current="page"' : ''}>
         ${icon(n.icon, 18)}<span class="nav-label">${n.label}</span>${n.count ? `<span class="count">${n.count()}</span>` : ''}</a>`).join('')}
@@ -249,12 +247,12 @@ function renderChrome() {
     <div class="side-foot" id="save-status-side"></div>`;
 
   const tbState = isShared && shared?.state ? shared.state : state;
+  const page = NAV.find(n => n.id === route.name);
+  const barTitle = route.name === 'sheet' || isShared ? titleBlock(tbState, 'tb-title') : `<span class="tb-title"><span class="pt-main">${page ? (page.id === 'day' ? 'Shoot day' : page.label) : ''}</span></span>`;
   $('#topbar').innerHTML = isShared ? `
-    <a class="brand" href="#/sheet" aria-label="Open Evide">${LOGO}</a>
-    ${titleBlock(tbState, 'tb-title')}
+    ${barTitle}
     <button type="button" class="icon-btn" data-action="print" aria-label="Print or save PDF">${icon('printer', 20)}</button>` : `
-    <a class="brand" href="#/sheet" aria-label="Evide: call sheet">${LOGO}</a>
-    ${titleBlock(state, 'tb-title')}
+    ${barTitle}
     <span class="save-pill" id="save-status-top" aria-live="polite"></span>
     <button type="button" class="icon-btn" data-action="share" aria-label="Share call sheet">${icon('share-2', 20)}</button>
     <button type="button" class="icon-btn" data-action="more" aria-label="More options">${icon('ellipsis', 20)}</button>`;
@@ -285,7 +283,7 @@ function renderSaveStatus(pulse) {
 /* ============ render: main views ============ */
 function vhead(title, ml, sub, actions = '') {
   return `<header class="vh">
-    <div class="vh-text"><h1 class="vh-title">${title}</h1><p class="vh-sub"><span lang="ml">${ml}</span>${sub ? `<span class="vh-sep">, </span>${sub}` : ''}</p></div>
+    <div class="vh-text"><h1 class="vh-title">${title}</h1>${sub ? `<p class="vh-sub">${sub}</p>` : ''}</div>
     ${actions ? `<div class="vh-actions">${actions}</div>` : ''}
   </header>`;
 }
@@ -363,7 +361,7 @@ function viewDay() {
     </div>`;
   };
   return `<div class="view view-day">
-    ${vhead('Shoot day', 'ദിവസം', 'what the whole unit needs first')}
+    ${vhead('Shoot day', '', 'What the whole unit needs first')}
     ${readinessHTML()}
     <form class="props" id="day-form" novalidate autocomplete="off">${DAY_FIELDS.map(field).join('')}</form>
   </div>`;
@@ -427,10 +425,10 @@ function viewScenes() {
   const warn = C.sceneWarnings(state);
   const actions = btn('Paste list', 'clipboard-paste', 'data-action="paste"') + `<span class="wide-only">${btn('Add scene', 'plus', 'data-action="add-scene"', 'primary')}</span>`;
   if (!scenes.length) {
-    return `<div class="view">${vhead('Scenes', 'സീനുകൾ', 'sorted by shooting time', actions)}
+    return `<div class="view">${vhead('Scenes', '', 'Sorted by shooting time', actions)}
       ${emptyState('clapperboard', 'No scenes yet', 'Add the scenes you are shooting today, or paste them from your one-line order.', btn('Add scene', 'plus', 'data-action="add-scene"', 'primary') + btn('Paste list', 'clipboard-paste', 'data-action="paste"'))}</div>`;
   }
-  return `<div class="view">${vhead('Scenes', 'സീനുകൾ', 'sorted by shooting time', actions)}
+  return `<div class="view">${vhead('Scenes', '', 'Sorted by shooting time', actions)}
     <ol class="cards" data-flip aria-label="Scenes in shooting order">
       ${scenes.map(s => {
         const cast = C.castNames(state, s.castIds);
@@ -450,10 +448,10 @@ function viewCast() {
   const warn = C.castWarnings(state);
   const actions = `<span class="wide-only">${btn('Add cast', 'plus', 'data-action="add-cast"', 'primary')}</span>`;
   if (!cast.length) {
-    return `<div class="view">${vhead('Cast', 'അഭിനേതാക്കൾ', 'sorted by call time', actions)}
+    return `<div class="view">${vhead('Cast', '', 'Sorted by call time', actions)}
       ${emptyState('users-round', 'No cast yet', 'Add each artist with the character they play and when they report.', btn('Add cast', 'plus', 'data-action="add-cast"', 'primary'))}</div>`;
   }
-  return `<div class="view">${vhead('Cast', 'അഭിനേതാക്കൾ', 'sorted by call time', actions)}
+  return `<div class="view">${vhead('Cast', '', 'Sorted by call time', actions)}
     <ol class="cards" data-flip aria-label="Cast in call order">
       ${cast.map(c => {
         const scenes = C.scenesForCast(state, c.id);
@@ -488,8 +486,8 @@ function heroHTML(st, { mode }) {
     <p class="hero-date">${icon('calendar', 15)}${d.date ? esc(C.formatDate(d.date)) : missing('Add the shoot date', 'date')}</p>
     <div class="hero-rule"></div>
     <div class="hero-ww">
-      <div class="ww"><p class="ww-label"><span lang="ml">എവിടെ</span> Where</p><p class="ww-value">${d.location ? esc(d.location) : missing('Add a location', 'location')}</p><p class="ww-sub">Unit base</p></div>
-      <div class="ww"><p class="ww-label"><span lang="ml">എപ്പോൾ</span> When</p><p class="ww-time">${call ? `${call.time}<small>${call.period}</small>` : missing('Set call time', 'generalCall')}</p><p class="ww-sub">General crew call</p></div>
+      <div class="ww"><p class="ww-label">Where</p><p class="ww-value">${d.location ? esc(d.location) : missing('Add a location', 'location')}</p><p class="ww-sub">Unit base</p></div>
+      <div class="ww"><p class="ww-label">When</p><p class="ww-time">${call ? `${call.time}<small>${call.period}</small>` : missing('Set call time', 'generalCall')}</p><p class="ww-sub">General crew call</p></div>
     </div>
     <ul class="hero-stats" aria-label="Day summary">
       ${d.wrapTime ? `<li>${icon('flag-triangle-right', 15)}Wrap ${t12(d.wrapTime)}</li>` : ''}
@@ -623,7 +621,7 @@ let heroObserver = null;
 function watchHeroForTopbar() {
   if (heroObserver) { heroObserver.disconnect(); heroObserver = null; }
   const bar = $('#topbar');
-  const hero = $('#main .hero');
+  const hero = $('#main .hero, #main .vh');
   if (!hero || !('IntersectionObserver' in window)) { bar.classList.remove('title-hidden'); return; }
   bar.classList.add('title-hidden');
   heroObserver = new IntersectionObserver(([en]) => bar.classList.toggle('title-hidden', en.isIntersecting), { rootMargin: '-64px 0px 0px 0px', threshold: 0 });
@@ -1376,15 +1374,7 @@ function boot() {
   route = { name: '' };
   onRoute().then(() => {
     document.documentElement.classList.add('is-ready');
-    const st = route.name === 'shared' && shared?.state ? shared.state : state;
-    const t = C.splitTitle(st.day.title);
-    const target = [...document.querySelectorAll('.brand-logo')].find(el => el.getBoundingClientRect().width > 0);
-    playIntro({
-      title: t.main || 'Call sheet',
-      meta: [st.day.dayNumber ? `Day ${st.day.dayNumber} call sheet` : 'Call sheet', st.day.date ? C.formatDate(st.day.date, 'short') : ''].filter(Boolean).join(', '),
-      target,
-      onReveal: () => cascade($('#main'), { start: 120 })
-    });
+    playIntro({ onReveal: () => cascade($('#main'), { start: 160 }) });
     if (loaded.status === 'corrupt') toast('Saved data couldn’t be read, so a blank sheet was started. The old data is kept as a backup in this browser.', { tone: 'danger', timeout: 9000 });
     if (!persistent) toast('This browser blocks storage. Your sheet lasts until you close the tab.', { tone: 'danger', timeout: 8000 });
   });

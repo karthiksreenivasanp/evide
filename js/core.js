@@ -366,7 +366,7 @@ export function initials(name) {
   return out.toUpperCase();
 }
 
-export const TONES = ['hand', 'sky', 'felt', 'plum', 'gold'];
+export const TONES = ['coral', 'teal', 'olive', 'plum', 'amber'];
 export function toneFor(key) {
   let h = 0;
   for (const ch of String(key || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0;
