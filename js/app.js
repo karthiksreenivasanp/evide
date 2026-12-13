@@ -824,7 +824,7 @@ function openSceneForm(id = null) {
           <div class="row-2">${segHTML('setting', 'Set', C.SETTINGS, s.setting)}${segHTML('storyTime', 'Story time', C.STORY_TIMES, s.storyTime)}</div>
           <div class="row-2 row-loc">
             ${fieldHTML({ name: 'location', label: 'Set or location', value: s.location, placeholder: 'Location A, Ollur', max: 160, ic: 'map-pin' })}
-            ${fieldHTML({ name: 'duration', label: 'Duration (min)', type: 'text', value: s.duration ? String(s.duration) : '', placeholder: '60', mode: 'numeric', max: 3, cls: 'is-narrow' })}
+            ${fieldHTML({ name: 'duration', label: 'Minutes', type: 'text', value: s.duration ? String(s.duration) : '', placeholder: '60', mode: 'numeric', max: 3, cls: 'is-narrow' })}
           </div>
           <div class="field"><span class="label">Cast in this scene <span class="opt">optional</span></span>${castChips}</div>
           ${fieldHTML({ name: 'notes', label: 'Preparation notes', type: 'textarea', value: s.notes, placeholder: 'Props, costume continuity, lighting, sound…', max: 2000, rows: 2 })}
