@@ -101,7 +101,8 @@ Scene 24 — വീടിന്റെ മുറ്റം. രവിയും മ
 Scene 32 — Ravi meets Suresh at chayakada. 2 PM
 18A - Courtyard rain, EXT night - 19:45`);
   assert.deepEqual(rows.map(r => [r.number, r.time]), [['18', '08:30'], ['24', '10:30'], ['32', '14:00'], ['18A', '19:45']]);
-  assert.equal(rows[0].description, 'Ravi veettil ethunnu, Meera aayi samsarikkunnu. Interior, day.');
+  assert.equal(rows[0].description, 'Ravi veettil ethunnu, Meera aayi samsarikkunnu.', 'the heading at the end shows as tags, not in the text');
+  assert.equal(rows[3].description, 'Courtyard rain');
   assert.equal(rows[1].description, 'വീടിന്റെ മുറ്റം. രവിയും മീരയും.');
   assert.deepEqual([rows[0].setting, rows[0].storyTime], ['INT', 'DAY']);
   assert.deepEqual([rows[3].setting, rows[3].storyTime], ['EXT', 'NIGHT']);
@@ -233,6 +234,8 @@ test('time and heading copied into an AI description are taken out', () => {
   assert.equal(c('ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു. പകൽ 10.30'), 'ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു.');
   assert.equal(c('Biji travel agency-il ticket book cheyyunnu. Interior, day 1 PM'), 'Biji travel agency-il ticket book cheyyunnu.');
   assert.equal(c('INT/EXT DAY Jaison runs, 7:30 AM'), 'Jaison runs');
+  assert.deepEqual(['Scene 63 - Biji travel agency-il ticket book cheyyunnu. Interior, day 1 PM', 'Sc 61 — Jaison climbs the mango tree. EXT, day. 7:15 AM'].map(l => C.parseSceneLine(l).description), ['Biji travel agency-il ticket book cheyyunnu.', 'Jaison climbs the mango tree.'], 'the built-in reader takes a heading off the end too');
+  assert.equal(C.parseSceneLine('Scene 70 — rain on the bridge at night 4 PM').description, 'rain on the bridge at night');
   for (const keep of ['Night market crowd scatters', 'Usha waits at the bus stop at night', 'Interior design shop', 'Extra crowd gathers', 'Saajan and Jaison at the police station, after lunch']) assert.equal(c(keep), keep);
   const rows = C.rowsFromAi({ scenes: [{ line: 1, number: '61', time: '07:15', description: 'Jaison climbs the mango tree. EXT, day. 7:15 AM', setting: 'EXT', story_time: 'DAY', location: null, characters: [] }], skipped: [] }, 'Sc 61 — Jaison climbs the mango tree. EXT, day. 7:15 AM', []);
   assert.equal(rows[0].description, 'Jaison climbs the mango tree.');

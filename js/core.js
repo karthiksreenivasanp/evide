@@ -508,6 +508,10 @@ export function parseSceneLine(line) {
     .replace(/^[\s\-—–:.,;|)]+/, '')
     .replace(/[\s\-—–:,;|(]+$/, '')
     .replace(/\s{2,}/g, ' ')
+    .trim()
+    // …and one written at the end ("… cheyyunnu. Interior, day") is shown as tags too.
+    .replace(HEAD_END, '')
+    .replace(/[\s\-—–:,;|(]+$/, '')
     .trim();
   if (!number) issues.push('No scene number found');
   if (!time) issues.push('No time found');
