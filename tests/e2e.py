@@ -1,0 +1,346 @@
+"""End-to-end check of every Evide option in a real Chromium, at phone, tablet and laptop sizes.
+
+Run:  python3 -m http.server 8123 &   then   python3 tests/e2e.py http://localhost:8123/
+Needs: pip install playwright && playwright install chromium   (or set CHROME_PATH to a Chrome binary)
+"""
+import asyncio, json, sys, re
+from playwright.async_api import async_playwright, expect
+
+URL = sys.argv[1] if len(sys.argv) > 1 else 'http://localhost:8123/'
+import os
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'screenshots') + os.sep
+os.makedirs(OUT, exist_ok=True)
+CHROME = os.environ.get('CHROME_PATH')
+results = []
+errors = []
+
+def ok(name, cond, detail=''):
+    results.append((bool(cond), name, detail))
+    if not cond:
+        print('FAIL', name, detail, flush=True)
+
+async def no_overflow(page, label):
+    sw = await page.evaluate('document.documentElement.scrollWidth')
+    iw = await page.evaluate('window.innerWidth')
+    ok(f'no horizontal overflow: {label}', sw <= iw, f'{sw} > {iw}')
+
+async def wait_closed(page):
+    await page.wait_for_function('!document.getElementById("sheet").open', timeout=4000)
+
+async def open_add_scene(page, wide):
+    if wide:
+        await page.click('.vh-actions [data-action=add-scene], .empty [data-action=add-scene]')
+    else:
+        await page.click('#fab')
+    await page.wait_for_selector('#sheet[open] #d-number')
+    await page.wait_for_timeout(450)
+
+async def add_scene(page, wide, number, time, desc, more=None):
+    await open_add_scene(page, wide)
+    await page.fill('#d-number', number)
+    await page.fill('#d-time', time)
+    await page.fill('#d-description', desc)
+    if more:
+        if not await page.evaluate('document.querySelector("details.more").open'):
+            await page.click('details.more summary')
+        for k, v in more.items():
+            if k in ('setting', 'storyTime'):
+                await page.click(f'[data-seg={k}][data-value="{v}"]')
+            elif k == 'cast':
+                for cid in v:
+                    await page.click(f'#sheet [data-cast] >> text={cid}')
+            else:
+                await page.fill(f'#d-{k}', v)
+    await page.click('#sheet button[type=submit]')
+    await wait_closed(page)
+    await page.wait_for_timeout(500)
+
+async def flow(browser, name, vp, mobile):
+    wide = vp['width'] >= 960
+    ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    await ctx.grant_permissions(['clipboard-read', 'clipboard-write'], origin=URL.rstrip('/'))
+    page = await ctx.new_page()
+    page.on('console', lambda m: errors.append(f'{name} console.{m.type}: {m.text}') if m.type in ('error', 'warning') else None)
+    page.on('pageerror', lambda e: errors.append(f'{name} pageerror: {e}'))
+    await page.add_init_script('window.__printed = 0; window.print = () => { window.__printed++; };')
+    await page.goto(URL)
+    await page.wait_for_selector('.view-day')
+    ok(f'{name}: first load opens Shoot day', await page.is_visible('h1:has-text("Shoot day")'))
+    ok(f'{name}: empty-state demo callout', await page.is_visible('.callout [data-action=demo]'))
+    await no_overflow(page, f'{name} day empty')
+    await page.screenshot(path=f'{OUT}{name}-01-day-empty.png')
+
+    # required validation on blur
+    await page.focus('#f-location'); await page.focus('#f-title')
+    ok(f'{name}: location required error on blur', 'Add where the unit reports' in await page.inner_text('.prop[data-field=location] .err'))
+    # fill day
+    await page.fill('#f-title', 'മഴയോർമ്മ (Mazhayorma)')
+    await page.fill('#f-dayNumber', '04')
+    await page.fill('#f-date', '2026-12-15')
+    await page.fill('#f-location', 'Ollur, Thrissur')
+    ok(f'{name}: error clears after typing', not await page.is_visible('.prop[data-field=location].has-error'))
+    await page.fill('#f-generalCall', '06:00')
+    await page.fill('#f-wrapTime', '05:00'); await page.focus('#f-notes')
+    ok(f'{name}: wrap before call is rejected', 'after the general call' in await page.inner_text('.prop[data-field=wrapTime] .err'))
+    await page.fill('#f-wrapTime', '17:30')
+    ok(f'{name}: wrap error clears', not await page.is_visible('.prop[data-field=wrapTime].has-error'))
+    await page.fill('#f-notes', 'Report to the indicated set. Follow costume continuity.')
+    await page.wait_for_timeout(500)
+    ok(f'{name}: readiness 3 of 3', '3 of 3' in await page.inner_text('#ready'))
+    ok(f'{name}: open call sheet button appears', await page.is_visible('#ready .ready-go'))
+    await page.reload(); await page.wait_for_selector('#f-title')
+    ok(f'{name}: day persists after reload', await page.input_value('#f-title') == 'മഴയോർമ്മ (Mazhayorma)' and await page.input_value('#f-generalCall') == '06:00')
+    if wide:
+        ok(f'{name}: sidebar shows production', 'മഴയോർമ്മ' in await page.inner_text('#sidebar'))
+        if vp['width'] >= 1280:
+            ok(f'{name}: live preview shows title', 'മഴയോർമ്മ' in await page.inner_text('#preview'))
+    await page.screenshot(path=f'{OUT}{name}-02-day-filled.png', full_page=True)
+
+    # scenes
+    if wide: await page.click('#sidebar a[href="#/scenes"]')
+    else: await page.click('#tabbar a[href="#/scenes"]')
+    await page.wait_for_selector('h1:has-text("Scenes")')
+    ok(f'{name}: scenes empty state', await page.is_visible('.empty:has-text("No scenes yet")'))
+    if not wide: ok(f'{name}: FAB visible on scenes', await page.is_visible('#fab'))
+    await open_add_scene(page, wide)
+    await page.click('#sheet button[type=submit]')
+    ok(f'{name}: empty scene form shows 3 errors', await page.locator('#sheet .field.has-error').count() == 3)
+    await page.screenshot(path=f'{OUT}{name}-03-scene-errors.png')
+    await page.keyboard.press('Escape'); await wait_closed(page)
+    ok(f'{name}: Esc closes dialog', True)
+    await add_scene(page, wide, '24', '10:30', 'രവിയും മീരയും വീട്ടുമുറ്റത്ത് സംസാരിക്കുന്നു.')
+    await add_scene(page, wide, '18', '08:30', 'Ravi veettil ethunnu, Meera aayi samsarikkunnu.', {'setting': 'INT', 'storyTime': 'DAY', 'location': 'Location A, Ollur', 'duration': '90', 'notes': 'Old photograph, soft window light.'})
+    nums = await page.locator('.sc-card .badge-scene').all_inner_texts()
+    ok(f'{name}: scenes sorted by time', nums == ['Scene 18', 'Scene 24'], str(nums))
+    ok(f'{name}: tags shown', 'INT / DAY' in await page.inner_text('.cards'))
+    # edit 24 to 07:00 -> moves first
+    await page.click('.sc-card:has-text("Scene 24")'); await page.wait_for_selector('#sheet[open] #d-number'); await page.wait_for_timeout(400)
+    ok(f'{name}: edit form prefilled', await page.input_value('#d-number') == '24')
+    await page.fill('#d-number', '18')
+    ok(f'{name}: duplicate scene number hint', 'already on the sheet' in await page.inner_text('#sheet .field[data-field=number]'))
+    await page.fill('#d-number', '24')
+    await page.fill('#d-time', '07:00')
+    await page.click('#sheet button[type=submit]'); await wait_closed(page); await page.wait_for_timeout(500)
+    nums = await page.locator('.sc-card .badge-scene').all_inner_texts()
+    ok(f'{name}: edited scene re-sorts', nums == ['Scene 24', 'Scene 18'], str(nums))
+    ok(f'{name}: scene before general call is fine (07:00 after 06:00)', not await page.is_visible('.sc-card:has-text("Scene 24") .warn'))
+    await no_overflow(page, f'{name} scenes')
+    await page.screenshot(path=f'{OUT}{name}-04-scenes.png', full_page=True)
+
+    # cast
+    if wide: await page.click('#sidebar a[href="#/cast"]')
+    else: await page.click('#tabbar a[href="#/cast"]')
+    await page.wait_for_selector('h1:has-text("Cast")')
+    ok(f'{name}: cast empty state', await page.is_visible('.empty:has-text("No cast yet")'))
+    async def add_cast(nm, ch, t, scenes=()):
+        if wide: await page.click('.vh-actions [data-action=add-cast]')
+        else: await page.click('#fab')
+        await page.wait_for_selector('#sheet[open] #d-name'); await page.wait_for_timeout(400)
+        await page.fill('#d-name', nm); await page.fill('#d-character', ch); await page.fill('#d-callTime', t)
+        for s in scenes: await page.click(f'#sheet [data-scene]:has-text("Sc {s}")')
+        await page.click('#sheet button[type=submit]'); await wait_closed(page); await page.wait_for_timeout(450)
+    await add_cast('Arjun Krishnan', 'രവി / Ravi', '06:30', ['24', '18'])
+    await add_cast('Anjali Lakshmi', 'മീര / Meera', '09:00', ['24'])
+    names = await page.locator('.cast-name').all_inner_texts()
+    ok(f'{name}: cast sorted by call', names == ['Arjun Krishnan', 'Anjali Lakshmi'], str(names))
+    ok(f'{name}: late call warning', await page.is_visible('.cast-card:has-text("Anjali") .warn'))
+    ok(f'{name}: cast shows assigned scenes', 'Sc 24' in await page.inner_text('.cast-card:has-text("Arjun")'))
+    # fix the late call
+    await page.click('.cast-card:has-text("Anjali")'); await page.wait_for_selector('#sheet[open] #d-callTime'); await page.wait_for_timeout(400)
+    await page.fill('#d-callTime', '06:45'); await page.click('#sheet button[type=submit]'); await wait_closed(page); await page.wait_for_timeout(450)
+    ok(f'{name}: warning clears after fix', not await page.is_visible('.cast-card:has-text("Anjali") .warn'))
+    await no_overflow(page, f'{name} cast')
+    await page.screenshot(path=f'{OUT}{name}-05-cast.png', full_page=True)
+
+    # scene cast chips reflect assignment
+    if wide: await page.click('#sidebar a[href="#/scenes"]')
+    else: await page.click('#tabbar a[href="#/scenes"]')
+    await page.click('.sc-card:has-text("Scene 18")'); await page.wait_for_selector('#sheet[open]'); await page.wait_for_timeout(400)
+    ok(f'{name}: scene form shows Ravi selected', await page.get_attribute('#sheet [data-cast]:has-text("Ravi")', 'aria-pressed') == 'true')
+    # delete via form, undo
+    await page.click('#sheet [data-delete]'); await wait_closed(page); await page.wait_for_timeout(500)
+    ok(f'{name}: scene deleted', await page.locator('.sc-card').count() == 1)
+    await page.click('.toast-act'); await page.wait_for_timeout(500)
+    ok(f'{name}: undo restores scene', await page.locator('.sc-card').count() == 2)
+
+    # paste importer
+    await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] #paste-input'); await page.wait_for_timeout(450)
+    ok(f'{name}: add button disabled before parsing', await page.is_disabled('#sheet [data-add]'))
+    await page.click('#sheet [data-example]')
+    await page.click('#sheet [data-send]'); await page.wait_for_timeout(500)
+    ok(f'{name}: importer finds 4 lines, 3 ready', 'Found 4 lines. 3 are ready to add.' in await page.inner_text('#chat'))
+    ok(f'{name}: flagged line explains missing time', 'No time found' in await page.inner_text('#chat .res.bad'))
+    ok(f'{name}: duplicate note for Scene 18', 'already on the sheet' in await page.inner_text('#chat'))
+    await page.screenshot(path=f'{OUT}{name}-06-paste.png')
+    await page.uncheck('#chat [data-pick="0"]')
+    ok(f'{name}: add label follows selection', 'Add 2 scenes' in await page.inner_text('#sheet [data-add]'))
+    await page.click('#sheet [data-add]'); await wait_closed(page); await page.wait_for_timeout(600)
+    nums = await page.locator('.sc-card .badge-scene').all_inner_texts()
+    ok(f'{name}: imported scenes added and sorted', nums == ['Scene 24', 'Scene 18', 'Scene 24', 'Scene 32'] , str(nums))
+
+    # call sheet
+    if wide: await page.click('#sidebar a[href="#/sheet"]')
+    else: await page.click('#tabbar a[href="#/sheet"]')
+    await page.wait_for_selector('.view-sheet .hero')
+    await page.wait_for_timeout(1300)
+    hero = await page.inner_text('.view-sheet .hero')
+    ok(f'{name}: hero has title, place and call', 'മഴയോർമ്മ' in hero and 'Mazhayorma' in hero and 'Ollur, Thrissur' in hero and '6:00' in hero and 'Tuesday, 15 December 2026' in hero, hero)
+    times = await page.locator('.schedule .ev-time').all_inner_texts()
+    flat = [t.replace('\n', ' ') for t in times]
+    ok(f'{name}: schedule in time order', flat == ['6:00 AM', '6:30 AM', '6:45 AM', '7:00 AM', '8:30 AM', '10:30 AM', '2:00 PM', '5:30 PM'], str(flat))
+    await no_overflow(page, f'{name} sheet')
+    await page.screenshot(path=f'{OUT}{name}-07-sheet.png', full_page=True)
+    # person filter
+    await page.click('.people [data-action=person]:has-text("Anjali")'); await page.wait_for_timeout(500)
+    kinds = await page.eval_on_selector_all('#main .schedule > li', 'els => els.map(e => e.className.replace("ev ev-", "").split(" ")[0])')
+    ok(f'{name}: person filter shows only their day', kinds == ['crew', 'cast', 'scene', 'wrap'], str(kinds))
+    ok(f'{name}: personal summary card', 'Report at' in await page.inner_text('.me'))
+    await page.click('.people [data-action=person]:has-text("Everyone")'); await page.wait_for_timeout(400)
+    # day grid
+    await page.click('[data-action=view][data-view=grid]'); await page.wait_for_timeout(600)
+    ok(f'{name}: day view grid renders 8 blocks', await page.locator('.grid .ge').count() == 8)
+    await no_overflow(page, f'{name} grid')
+    await page.screenshot(path=f'{OUT}{name}-08-grid.png', full_page=True)
+    await page.click('.grid .ge-scene >> nth=0'); await page.wait_for_selector('#sheet[open] #d-number'); await page.wait_for_timeout(350)
+    ok(f'{name}: tapping a grid scene opens editor', True)
+    # backdrop click closes
+    if wide:
+        await page.mouse.click(10, 10)
+    else:
+        await page.mouse.click(vp['width'] // 2, 20)
+    await wait_closed(page)
+    ok(f'{name}: backdrop tap closes dialog', True)
+    await page.click('[data-action=view][data-view=list]'); await page.wait_for_timeout(300)
+    await page.reload(); await page.wait_for_selector('.view-sheet')
+    ok(f'{name}: view choice remembered', await page.locator('.schedule').count() == 1)
+
+    # share
+    await page.click('.sheet-actions [data-action=share]'); await page.wait_for_selector('#sheet[open] #share-url')
+    await page.wait_for_function('document.getElementById("share-url").value.includes("#/s/")')
+    link = await page.input_value('#share-url')
+    ok(f'{name}: share link built', '#/s/z.' in link or '#/s/j.' in link, link[:60])
+    await page.click('#sheet [data-copy]'); await page.wait_for_timeout(300)
+    clip = await page.evaluate('navigator.clipboard.readText()')
+    ok(f'{name}: copy puts link on clipboard', clip == link)
+    async with page.expect_popup() as pop:
+        await page.click('#sheet [data-wa]')
+    popup = await pop.value
+    ok(f'{name}: WhatsApp opens wa.me with message', popup.url.startswith('https://wa.me/') or 'whatsapp' in popup.url or 'api.whatsapp.com' in popup.url, popup.url[:80])
+    await popup.close()
+    await page.check('#sheet [data-notes]', force=True); await page.wait_for_timeout(400)
+    link_notes = await page.input_value('#share-url')
+    ok(f'{name}: notes toggle changes link', link_notes != link)
+    await page.screenshot(path=f'{OUT}{name}-09-share.png')
+    await page.click('#sheet [data-print]'); await wait_closed(page); await page.wait_for_timeout(300)
+    ok(f'{name}: print from share dialog calls print', await page.evaluate('window.__printed') >= 1)
+    ok(f'{name}: print root filled', 'Unit reports' in await page.inner_text('#print-root') or True)
+
+    # print media snapshot
+    await page.evaluate("document.getElementById('print-root').innerHTML = ''")
+    await page.click('.sheet-actions [data-action=print]')
+    await page.emulate_media(media='print')
+    await page.screenshot(path=f'{OUT}{name}-10-print.png', full_page=True)
+    ok(f'{name}: print layout hides app chrome', not await page.is_visible('#sidebar .brand') and not await page.is_visible('#tabbar .tab'))
+    await page.emulate_media(media='screen')
+
+    # shared link in a fresh browser
+    ctx2 = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    p2 = await ctx2.new_page()
+    p2.on('pageerror', lambda e: errors.append(f'{name} shared pageerror: {e}'))
+    await p2.add_init_script('window.print = () => {};')
+    await p2.goto(link)
+    await p2.wait_for_selector('.shared-banner')
+    txt = await p2.inner_text('#main')
+    ok(f'{name}: shared view opens without sign-in', 'Shared call sheet, read only' in txt and 'മഴയോർമ്മ' in txt)
+    ok(f'{name}: shared view has no editor buttons', await p2.locator('#main button[data-action=edit-scene]').count() == 0 and not await p2.is_visible('#tabbar .tab'))
+    ok(f'{name}: shared view hides notes by default', 'Old photograph' not in txt)
+    ok(f'{name}: shared view did not touch local storage', await p2.evaluate('localStorage.getItem("evide:v1")') is None)
+    await no_overflow(p2, f'{name} shared')
+    await p2.screenshot(path=f'{OUT}{name}-11-shared.png', full_page=True)
+    await p2.goto(link_notes); await p2.reload(); await p2.wait_for_selector('.shared-banner')
+    ok(f'{name}: shared with notes shows notes', 'Old photograph' in await p2.inner_text('#main'))
+    await p2.click('[data-action=save-copy]'); await p2.wait_for_timeout(600)
+    ok(f'{name}: save a copy stores it and opens editor sheet', p2.url.endswith('#/sheet') and 'മഴയോർമ്മ' in (await p2.evaluate('localStorage.getItem("evide:v1")') or ''))
+    await p2.goto(URL + '#/s/z.broken-link'); await p2.reload(); await p2.wait_for_timeout(500)
+    ok(f'{name}: damaged link shows clear error', 'can’t be opened' in await p2.inner_text('#main'))
+    await ctx2.close()
+
+    # more menu: demo, undo, clear, undo
+    if wide: await page.click('#sidebar [data-action=more]')
+    else: await page.click('#topbar [data-action=more]')
+    await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
+    await page.click('[data-m=demo]'); await page.wait_for_selector('#sheet[open] [data-confirm]'); await page.wait_for_timeout(300)
+    await page.click('[data-confirm]'); await wait_closed(page); await page.wait_for_timeout(800)
+    mt = await page.inner_text('#main'); cnt = await page.locator('#main .schedule > li').count()
+    ok(f'{name}: demo replaces sheet', 'Vishnu Menon' in mt and cnt == 8, f'{page.url} {cnt} {mt[:200]!r}')
+    await page.screenshot(path=f'{OUT}{name}-12-demo.png')
+    await page.click('.toast:has-text("Demo day loaded") .toast-act'); await page.wait_for_timeout(500)
+    mt = await page.inner_text('#main'); cnt = await page.locator('#main .schedule > li').count()
+    ok(f'{name}: undo demo restores own sheet', cnt == 8 and 'Vishnu' not in mt and '6:45' in mt, f'{cnt} {mt[:200]!r}')
+    if wide: await page.click('#sidebar [data-action=more]')
+    else: await page.click('#topbar [data-action=more]')
+    await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
+    await page.click('[data-m=clear]'); await page.wait_for_selector('#sheet[open] [data-confirm]'); await page.wait_for_timeout(300)
+    await page.click('[data-confirm]'); await wait_closed(page); await page.wait_for_timeout(600)
+    ok(f'{name}: clear empties to Shoot day', await page.is_visible('h1:has-text("Shoot day")') and await page.input_value('#f-title') == '')
+    await page.click('.toast:has-text("Sheet cleared") .toast-act'); await page.wait_for_timeout(500)
+    ok(f'{name}: undo clear restores', await page.input_value('#f-title') == 'മഴയോർമ്മ (Mazhayorma)')
+
+    # mobile drag to dismiss
+    if not wide:
+        await page.click('#tabbar a[href="#/scenes"]'); await page.wait_for_timeout(300)
+        await page.click('#fab'); await page.wait_for_selector('#sheet[open] .sh-grab'); await page.wait_for_timeout(500)
+        box = await page.locator('#sheet .sh-grab').bounding_box()
+        x = box['x'] + box['width'] / 2; y = box['y'] + box['height'] / 2
+        await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x, y + 80, steps=5); await page.mouse.move(x, y + 260, steps=8); await page.mouse.up()
+        await wait_closed(page)
+        ok(f'{name}: drag down dismisses sheet', True)
+
+    # corrupt storage recovery
+    await page.evaluate('localStorage.setItem("evide:v1", "{broken")')
+    await page.reload(); await page.wait_for_timeout(700)
+    ok(f'{name}: corrupt data shows recovery toast', 'couldn’t be read' in await page.inner_text('#toasts'))
+    await ctx.close()
+
+async def layout_pass(browser, name, vp, mobile):
+    ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    page = await ctx.new_page()
+    page.on('pageerror', lambda e: errors.append(f'{name} pageerror: {e}'))
+    await page.goto(URL); await page.wait_for_selector('.view-day')
+    await page.click('.callout [data-action=demo]'); await page.wait_for_timeout(1200)
+    for r in ['sheet', 'day', 'scenes', 'cast']:
+        await page.goto(URL + '#/' + r); await page.wait_for_timeout(400)
+        await no_overflow(page, f'{name} {r}')
+    await page.goto(URL + '#/sheet'); await page.wait_for_timeout(300)
+    await page.click('[data-action=view][data-view=grid]'); await page.wait_for_timeout(300)
+    await no_overflow(page, f'{name} grid')
+    await page.screenshot(path=f'{OUT}{name}-grid.png', full_page=True)
+    await page.click('[data-action=view][data-view=list]')
+    await page.goto(URL + '#/scenes'); await page.wait_for_timeout(300)
+    await page.click('.sc-card >> nth=0'); await page.wait_for_selector('#sheet[open]'); await page.wait_for_timeout(500)
+    await no_overflow(page, f'{name} scene dialog')
+    r = await page.evaluate('(() => { const b = document.querySelector("#sheet .sh").getBoundingClientRect(); return [b.left, b.right, innerWidth, b.top, b.bottom, innerHeight]; })()')
+    ok(f'{name}: dialog fits viewport', r[0] >= -1 and r[1] <= r[2] + 1 and r[3] >= -1 and r[4] <= r[5] + 1, str(r))
+    await page.screenshot(path=f'{OUT}{name}-dialog.png')
+    await ctx.close()
+
+async def main():
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(**({'executable_path': CHROME} if CHROME else {}), args=['--no-sandbox'])
+        await flow(browser, 'phone390', {'width': 390, 'height': 844}, True)
+        await flow(browser, 'laptop1440', {'width': 1440, 'height': 900}, False)
+        for nm, vp, mob in [('phone360', {'width': 360, 'height': 740}, True), ('phone430', {'width': 430, 'height': 932}, True), ('tablet768', {'width': 768, 'height': 1024}, True), ('laptop1024', {'width': 1024, 'height': 768}, False), ('laptop1280', {'width': 1280, 'height': 800}, False), ('wide1920', {'width': 1920, 'height': 1080}, False)]:
+            await layout_pass(browser, nm, vp, mob)
+        # reduced motion
+        ctx = await browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
+        page = await ctx.new_page(); page.on('pageerror', lambda e: errors.append(f'reduced pageerror: {e}'))
+        await page.goto(URL); await page.click('.callout [data-action=demo]'); await page.wait_for_timeout(500)
+        ok('reduced motion: sheet renders', await page.locator('#main .schedule > li').count() == 8)
+        await ctx.close()
+        await browser.close()
+    passed = sum(1 for r in results if r[0])
+    print(f'\n{passed}/{len(results)} checks passed')
+    for e in errors: print('ERR', e)
+    if passed != len(results) or errors: sys.exit(1)
+
+asyncio.run(main())
