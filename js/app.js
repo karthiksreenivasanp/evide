@@ -1,5 +1,6 @@
 import * as C from './core.js';
 import { icon } from './icons.js';
+import { CONFIG } from './config.js';
 
 /* ============ helpers ============ */
 const $ = (s, r = document) => r.querySelector(s);
@@ -31,6 +32,12 @@ const UI_KEY = 'evide:ui';
 let loaded = C.loadState(store);
 let state = loaded.state;
 let ui = (() => { try { return { view: 'list', ...JSON.parse(store.getItem(UI_KEY) || '{}') }; } catch { return { view: 'list' }; } })();
+const AI_STORE = 'evide:ai';
+let aiConf = (() => { try { return { key: '', model: C.AI_DEFAULT_MODEL, ...JSON.parse(store.getItem(AI_STORE) || '{}') }; } catch { return { key: '', model: C.AI_DEFAULT_MODEL }; } })();
+if (!C.AI_MODELS.some(m => m.id === aiConf.model)) aiConf.model = C.AI_DEFAULT_MODEL;
+const aiEndpoint = () => (CONFIG.aiProxy ? CONFIG.aiProxy.replace(/\/+$/, '') : C.AI_ENDPOINT);
+const aiReady = () => !!CONFIG.aiProxy || !!aiConf.key;
+function saveAi() { try { store.setItem(AI_STORE, JSON.stringify(aiConf)); } catch { /* ignore */ } }
 let route = { name: 'day' };
 let personId = null;
 let shared = null;
@@ -310,7 +317,9 @@ function renderFab() {
 
 /* ---------- Day ---------- */
 const DAY_FIELDS = [
-  { key: 'title', label: 'Production title', icon: 'clapperboard', type: 'text', placeholder: 'മഴയോർമ്മ (Mazhayorma)', hint: 'Add an English name in brackets to show it underneath.', max: 120, auto: 'off' },
+  { key: 'title', label: 'Production title', icon: 'clapperboard', type: 'text', placeholder: 'മിന്നൽ മുരളി (Minnal Murali)', hint: 'Add an English name in brackets to show it underneath.', max: 120, auto: 'off' },
+  { key: 'company', label: 'Production company', icon: 'building-2', type: 'text', placeholder: 'Weekend Blockbusters', max: 120 },
+  { key: 'director', label: 'Director', icon: 'megaphone', type: 'text', placeholder: 'Basil Joseph', max: 120 },
   { key: 'dayNumber', label: 'Shooting day', icon: 'list', type: 'text', placeholder: '04', hint: 'Day number in the schedule.', max: 8, mode: 'numeric', short: true },
   { key: 'date', label: 'Date', icon: 'calendar', type: 'date', required: true },
   { key: 'location', label: 'Base location', icon: 'map-pin', type: 'text', placeholder: 'Ollur, Thrissur', hint: 'Where the unit reports.', required: true, max: 160 },
@@ -354,9 +363,9 @@ function viewDay() {
   return `<div class="view view-day">
     ${vhead('Shoot day', 'ദിവസം', 'what the whole unit needs first')}
     ${isEmpty ? `<section class="callout">
-      <img src="assets/img/logo-64.png" alt="" width="44" height="44">
-      <div><p class="callout-title">New here?</p><p>Fill in the day below, or load a finished demo day to see how the sheet works.</p></div>
-      ${btn('Load demo day', 'sparkles', 'data-action="demo"')}
+      <span class="callout-ic" aria-hidden="true">${icon('clapperboard', 22)}</span>
+      <div><p class="callout-title">New here?</p><p>Fill in the day below, or load a sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali) to see a finished sheet.</p></div>
+      ${btn('Load demo day', 'clapperboard', 'data-action="demo"')}
     </section>` : ''}
     ${readinessHTML()}
     <form class="props" id="day-form" novalidate autocomplete="off">${DAY_FIELDS.map(field).join('')}</form>
@@ -479,6 +488,7 @@ function heroHTML(st, { mode }) {
     <p class="hero-kicker">${kicker}</p>
     <h${mode === 'own' || mode === 'shared' ? 1 : 2} class="hero-title" id="hero-title-${mode}">${t.main ? esc(t.main) : 'Untitled production'}</h${mode === 'own' || mode === 'shared' ? 1 : 2}>
     ${t.sub ? `<p class="hero-sub">${esc(t.sub)}</p>` : ''}
+    ${heroCredit(d) ? `<p class="hero-credit">${esc(heroCredit(d))}</p>` : ''}
     <p class="hero-date">${icon('calendar', 15)}${d.date ? esc(C.formatDate(d.date)) : missing('Add the shoot date', 'date')}</p>
     <div class="hero-rule"></div>
     <div class="hero-ww">
@@ -491,6 +501,12 @@ function heroHTML(st, { mode }) {
       <li>${icon('users-round', 15)}${plural(st.cast.length, 'artist', 'artists')}</li>
     </ul>
   </section>`;
+}
+
+function heroCredit(d) {
+  if (d.company && d.director) return `${d.company}, directed by ${d.director}`;
+  if (d.director) return `Directed by ${d.director}`;
+  return d.company || '';
 }
 
 function eventHTML(ev, st, { interactive }) {
@@ -654,7 +670,7 @@ function openSheet({ title, sub = '', body, footer = '', cls = '', form = false,
   sheetOnClose = onClose || null;
   const tag = form ? 'form' : 'div';
   d.className = `sheet ${cls}`;
-  d.innerHTML = `<${tag} class="sh" ${form ? 'novalidate autocomplete="off"' : ''}>
+  d.innerHTML = `<${tag} class="sh" tabindex="-1" autofocus ${form ? 'novalidate autocomplete="off"' : ''}>
     <div class="sh-grab" aria-hidden="true"><span></span></div>
     ${header || `<header class="sh-head"><div class="sh-titles"><h2 class="sh-title" id="sheet-title">${title}</h2>${sub ? `<p class="sh-sub">${sub}</p>` : ''}</div>
       <button type="button" class="icon-btn icon-btn-soft" data-close aria-label="Close">${icon('x', 20)}</button></header>`}
@@ -672,9 +688,10 @@ function openSheet({ title, sub = '', body, footer = '', cls = '', form = false,
   }
   bindDrag(d);
   if (onMount) onMount($('.sh', d));
-  const first = $('[autofocus]', d);
-  if (first && !mq('(pointer: coarse)')) first.focus();
-  else if (!first) $('[data-close]', d)?.focus({ preventScroll: true });
+  // Focus the sheet itself so no control shows a focus ring on open; jump to the first field only with a mouse or trackpad.
+  const first = $('[data-autofocus]', d);
+  if (first && !mq('(pointer: coarse)')) first.focus({ preventScroll: true });
+  else $('.sh', d).focus({ preventScroll: true });
 }
 
 function closeSheet() {
@@ -744,8 +761,8 @@ function confirmSheet({ title, body, confirm, danger = false, ic = 'triangle-ale
 function fieldHTML({ name, label, type = 'text', value = '', required = false, placeholder = '', max = 200, hint = '', autofocus = false, ic = '', mode = '', rows = 3, cls = '' }) {
   const id = 'd-' + name;
   const input = type === 'textarea'
-    ? `<textarea id="${id}" name="${name}" rows="${rows}" maxlength="${max}" placeholder="${esc(placeholder)}" ${required ? 'required aria-required="true"' : ''} aria-describedby="${id}-err ${hint ? id + '-hint' : ''}" ${autofocus ? 'autofocus' : ''}>${esc(value)}</textarea>`
-    : `<input id="${id}" name="${name}" type="${type}" value="${esc(value)}" ${type === 'text' ? `maxlength="${max}"` : ''} placeholder="${esc(placeholder)}" ${mode ? `inputmode="${mode}"` : ''} ${required ? 'required aria-required="true"' : ''} aria-describedby="${id}-err ${hint ? id + '-hint' : ''}" ${autofocus ? 'autofocus' : ''} autocomplete="off">`;
+    ? `<textarea id="${id}" name="${name}" rows="${rows}" maxlength="${max}" placeholder="${esc(placeholder)}" ${required ? 'required aria-required="true"' : ''} aria-describedby="${id}-err ${hint ? id + '-hint' : ''}" ${autofocus ? 'data-autofocus' : ''}>${esc(value)}</textarea>`
+    : `<input id="${id}" name="${name}" type="${type}" value="${esc(value)}" ${type === 'text' ? `maxlength="${max}"` : ''} placeholder="${esc(placeholder)}" ${mode ? `inputmode="${mode}"` : ''} ${required ? 'required aria-required="true"' : ''} aria-describedby="${id}-err ${hint ? id + '-hint' : ''}" ${autofocus ? 'data-autofocus' : ''} autocomplete="off">`;
   return `<div class="field ${cls}" data-field="${name}">
     <label for="${id}">${label}${required ? '' : ' <span class="opt">optional</span>'}</label>
     <div class="control ${ic ? 'has-icon' : ''}">${ic ? icon(ic, 18) : ''}${input}</div>
@@ -781,7 +798,7 @@ function showErrors(root, errs) {
     f.classList.toggle('has-error', !!msg);
     const p = $('.err', f);
     if (p) p.textContent = msg;
-    const input = $('input:not([type=hidden]), textarea', f);
+    const input = $('input:not([type=hidden]), textarea, select', f);
     if (input) input.setAttribute('aria-invalid', msg ? 'true' : 'false');
     if (msg && !first) first = input;
   });
@@ -946,93 +963,236 @@ function openCastForm(id = null) {
   });
 }
 
-/* ---------- paste importer (chat style) ---------- */
-const EXAMPLE = `Scene 18 — Ravi veettil ethunnu, Meera aayi samsarikkunnu. Interior, day. 8:30 AM
-Scene 24 — വീടിന്റെ മുറ്റം. രവിയും മീരയും. 10:30 AM
-Scene 32 — Ravi meets Suresh at chayakada. 2 PM
-Scene 40 — Night market crowd. Evening.`;
+/* ---------- paste importer (chat style, AI or built-in reader) ---------- */
+const EXAMPLE = `DAY 28, Kurukkanmoola
+Sc 61 — Jaison and Josemon test his strength on the mango tree. EXT, day. 7:15 AM
+സീൻ 62 — ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു. പകൽ 10.30
+Scene 63 - Biji travel agency-il ticket book cheyyunnu. Interior, day 1 PM
+Lunch break 1:30 PM
+Scene 64 - Saajan and Jaison at the police station, after lunch`;
 
-function openPaste() {
+const readerSub = r => r === 'ai'
+  ? 'Groq AI reads numbers, times, sets and characters. Nothing is added until you confirm.'
+  : 'The built-in reader picks out scene numbers and times. Nothing is added until you confirm.';
+
+function currentReader() {
+  if (ui.reader === 'rule') return 'rule';
+  return aiReady() ? 'ai' : 'rule';
+}
+
+const skippedRow = r => r.source === 'ai' && /^Not a scene/.test((r.issues || [])[0] || '');
+
+function resultRowHTML(r, i) {
+  const dupe = r.number && state.scenes.find(s => s.number.toUpperCase() === r.number);
+  const cast = C.castNames(state, r.castIds || []);
+  const tags = [r.setting, r.storyTime].filter(Boolean).join(' / ');
+  const extra = [
+    r.location ? `<span class="res-m">${icon('map-pin', 14)}<span>${esc(r.location)}</span></span>` : '',
+    cast.length ? `<span class="res-m">${icon('users-round', 14)}<span>${cast.map(c => esc(charShort(c))).join(', ')}</span></span>` : ''
+  ].join('');
+  return `<li class="res ${r.ok ? 'ok' : 'bad'}">
+    <label class="res-row">
+      ${r.ok ? `<input type="checkbox" data-pick="${i}" checked aria-label="Add scene ${esc(r.number)}">` : `<span class="res-ic">${icon('triangle-alert', 18)}</span>`}
+      <span class="res-text">
+        <span class="res-head">${skippedRow(r) ? 'Skipped' : `${r.number ? `Scene ${esc(r.number)}` : 'No scene number'}${r.time ? `, ${t12(r.time)}` : ''}${tags ? `<span class="tags">${tags}</span>` : ''}`}</span>
+        <span class="res-desc">${esc(r.description || r.line)}</span>
+        ${extra ? `<span class="res-meta">${extra}</span>` : ''}
+        ${r.unknownCast && r.unknownCast.length ? `<span class="res-note">Not in your cast yet: ${r.unknownCast.map(esc).join(', ')}</span>` : ''}
+        ${r.ok ? '' : `<span class="res-issue">${esc(r.issues.join('. '))}.${skippedRow(r) ? '' : ' Fix the line and send it again, or add it by hand.'}</span>`}
+        ${r.ok && dupe ? `<span class="res-note">Scene ${esc(dupe.number)} is already on the sheet. Adding makes a second entry.</span>` : ''}
+      </span>
+    </label></li>`;
+}
+
+function openPaste({ draft = '' } = {}) {
   let parsed = [];
+  let ctrl = null;
+  const reader = currentReader();
   const header = `<header class="sh-head chat-head">
       <button type="button" class="icon-btn icon-btn-on-dark" data-close aria-label="Close">${icon('x', 22)}</button>
-      <img src="assets/img/logo-64.png" alt="" width="38" height="38" class="chat-logo">
-      <div class="sh-titles"><h2 class="sh-title" id="sheet-title">Paste a scene list</h2><p class="sh-sub">Evide reads scene numbers and times. Nothing is added until you confirm.</p></div>
+      <span class="chat-avatar" aria-hidden="true">${icon(reader === 'ai' ? 'sparkles' : 'clipboard-paste', 20)}</span>
+      <div class="sh-titles"><h2 class="sh-title" id="sheet-title">Paste a scene list</h2><p class="sh-sub" id="reader-sub">${readerSub(reader)}</p></div>
     </header>`;
   openSheet({
     cls: 'sheet-chat', header,
+    onClose: () => { if (ctrl) ctrl.abort(); },
     body: `<div class="chat" id="chat" aria-live="polite">
         <p class="chat-day"><span>Today</span></p>
-        <div class="bubble in"><p>Paste your one-line order, one scene per line. Put the time anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
+        <div class="bubble in"><p>Paste your one-line order, one scene per line, in Malayalam, English or Manglish. Times can sit anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
           <button type="button" class="link-btn" data-example>${icon('clipboard-paste', 16)}<span>Use an example list</span></button></div>
       </div>`,
-    footer: `<div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
+    footer: `<div class="reader-row">
+        <span class="reader-label" id="reader-label">Read with</span>
+        <div class="seg seg-mini" role="radiogroup" aria-labelledby="reader-label">
+          <span class="seg-thumb" style="--x:${reader === 'ai' ? 0 : 1}"></span>
+          <button type="button" role="radio" class="seg-btn ${reader === 'ai' ? 'is-on' : ''}" aria-checked="${reader === 'ai'}" data-reader="ai">${icon('sparkles', 15)}<span>AI (Groq)</span></button>
+          <button type="button" role="radio" class="seg-btn ${reader === 'rule' ? 'is-on' : ''}" aria-checked="${reader === 'rule'}" data-reader="rule"><span>Built-in</span></button>
+        </div>
+        <button type="button" class="link-btn reader-setup" data-ai-settings>${icon('key-round', 15)}<span>${aiReady() ? 'AI settings' : 'Set up AI'}</span></button>
+      </div>
+      <div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
       <div class="composer">
         <label class="sr-only" for="paste-input">Scene list</label>
-        <textarea id="paste-input" rows="1" placeholder="Paste or type, one scene per line" autofocus></textarea>
+        <textarea id="paste-input" rows="1" placeholder="Paste or type, one scene per line" data-autofocus>${esc(draft)}</textarea>
         <button type="button" class="send" data-send aria-label="Read the list">${icon('send-horizontal', 20)}</button>
       </div>`,
     onMount: sh => {
       const ta = $('#paste-input', sh);
       const chat = $('#chat', sh);
       const addBtn = $('[data-add]', sh);
+      const sendBtn = $('[data-send]', sh);
+      const body = () => $('.sh-body', sh);
+      const scrollDown = () => requestAnimationFrame(() => body().scrollTo({ top: body().scrollHeight, behavior: reduceMotion() ? 'auto' : 'smooth' }));
       const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 150) + 'px'; };
       ta.addEventListener('input', grow);
+      grow();
+      const pop = (el, delay = 0) => { if (!reduceMotion()) el.animate([{ opacity: 0, transform: 'translateY(12px) scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay, easing: EASE, fill: 'backwards' }); };
+      const bubble = (cls, html) => { const el = document.createElement('div'); el.className = `bubble ${cls}`; el.innerHTML = html; chat.appendChild(el); return el; };
       const updateAdd = () => {
         const n = $$('[data-pick]:checked', chat).length;
         addBtn.disabled = n === 0;
         $('span', addBtn).textContent = n ? `Add ${plural(n, 'scene', 'scenes')}` : 'Add scenes';
       };
-      const send = () => {
-        const text = ta.value.trim();
-        if (!text) { ta.focus(); return; }
-        parsed = C.parseSceneList(text);
-        $$('.bubble.result, .bubble.out', chat).forEach(b => b.remove());
-        const now = C.formatTime12(C.fromMinutes(new Date().getHours() * 60 + new Date().getMinutes()));
-        const out = document.createElement('div');
-        out.className = 'bubble out';
-        out.innerHTML = `<p class="pre">${esc(text)}</p><span class="bubble-meta">${now}${icon('check', 14)}</span>`;
-        chat.appendChild(out);
-        const ready = parsed.filter(r => r.ok).length;
-        const res = document.createElement('div');
-        res.className = 'bubble in result';
-        res.innerHTML = `<p class="res-title">${parsed.length ? `Found ${plural(parsed.length, 'line', 'lines')}. ${ready === parsed.length ? (ready === 1 ? 'It is' : 'All are') + ' ready to add.' : `${ready} ${ready === 1 ? 'is' : 'are'} ready to add.`}` : 'No lines found.'}</p>
-          <ul class="res-list">${parsed.map((r, i) => {
-            const dupe = r.number && state.scenes.find(s => s.number.toUpperCase() === r.number);
-            return `<li class="res ${r.ok ? 'ok' : 'bad'}">
-              <label class="res-row">
-                ${r.ok ? `<input type="checkbox" data-pick="${i}" checked>` : `<span class="res-ic">${icon('triangle-alert', 18)}</span>`}
-                <span class="res-text">
-                  <span class="res-head">${r.number ? `Scene ${esc(r.number)}` : 'No scene number'}${r.time ? `, ${t12(r.time)}` : ''}${[r.setting, r.storyTime].filter(Boolean).length ? `<span class="tags">${[r.setting, r.storyTime].filter(Boolean).join(' / ')}</span>` : ''}</span>
-                  <span class="res-desc">${esc(r.description || r.line)}</span>
-                  ${r.ok ? '' : `<span class="res-issue">${esc(r.issues.join('. '))}. Fix the line and send it again, or add it by hand.</span>`}
-                  ${r.ok && dupe ? `<span class="res-note">Scene ${esc(dupe.number)} is already on the sheet. Adding makes a second entry.</span>` : ''}
-                </span>
-              </label></li>`;
-          }).join('')}</ul>`;
-        chat.appendChild(res);
-        if (!reduceMotion()) {
-          out.animate([{ opacity: 0, transform: 'translateY(12px) scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 280, easing: EASE });
-          res.animate([{ opacity: 0, transform: 'translateY(12px) scale(.98)' }, { opacity: 1, transform: 'none' }], { duration: 320, delay: 160, easing: EASE, fill: 'backwards' });
-        }
-        ta.value = '';
-        grow();
-        updateAdd();
-        requestAnimationFrame(() => { const body = $('.sh-body', sh); body.scrollTo({ top: body.scrollHeight, behavior: reduceMotion() ? 'auto' : 'smooth' }); });
+      const setReader = r => {
+        ui.reader = r; saveUi();
+        $$('[data-reader]', sh).forEach(b => { const on = b.dataset.reader === r; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on); });
+        $('.seg-mini .seg-thumb', sh).style.setProperty('--x', r === 'ai' ? 0 : 1);
+        $('#reader-sub', sh).textContent = readerSub(r);
+        $('.chat-avatar', sh).innerHTML = icon(r === 'ai' ? 'sparkles' : 'clipboard-paste', 20);
       };
-      $('[data-send]', sh).addEventListener('click', send);
+      sh.addEventListener('click', e => {
+        const b = e.target.closest('[data-reader]');
+        if (!b) return;
+        if (b.dataset.reader === 'ai' && !aiReady()) { openAiSettings({ returnTo: () => openPaste({ draft: ta.value }) }); return; }
+        setReader(b.dataset.reader);
+      });
+      $('[data-ai-settings]', sh).addEventListener('click', () => openAiSettings({ returnTo: () => openPaste({ draft: ta.value }) }));
+      const showResults = (rows, meta, notice) => {
+        parsed = rows;
+        if (notice) pop(bubble('in notice', `<p>${icon('triangle-alert', 16)}<span>${esc(notice)}</span></p>`));
+        const ready = rows.filter(r => r.ok).length;
+        const res = bubble('in result', `<p class="res-title">${rows.length ? `Found ${plural(rows.length, 'line', 'lines')}. ${ready === rows.length ? (ready === 1 ? 'It is' : 'All are') + ' ready to add.' : `${ready} ${ready === 1 ? 'is' : 'are'} ready to add.`}` : 'No lines found.'}</p>
+          <ul class="res-list">${rows.map(resultRowHTML).join('')}</ul>
+          <span class="bubble-meta res-by">${icon(meta.ai ? 'sparkles' : 'clipboard-paste', 13)}<span>${esc(meta.text)}</span></span>`);
+        pop(res, 80);
+        updateAdd();
+        scrollDown();
+      };
+      const send = async () => {
+        const text = ta.value.trim();
+        if (!text || sendBtn.disabled) { ta.focus(); return; }
+        const r = currentReader();
+        $$('.bubble.result, .bubble.out, .bubble.notice, .bubble.typing', chat).forEach(b => b.remove());
+        parsed = []; updateAdd();
+        const now = C.formatTime12(C.fromMinutes(new Date().getHours() * 60 + new Date().getMinutes()));
+        pop(bubble('out', `<p class="pre">${esc(text)}</p><span class="bubble-meta">${now}${icon('check', 14)}</span>`));
+        ta.value = ''; grow();
+        const rule = () => C.parseSceneList(text).map(x => ({ ...x, castIds: [], unknownCast: [], location: '', source: 'rule' }));
+        if (r !== 'ai') { showResults(rule(), { text: 'Read by the built-in reader', ai: false }); return; }
+        const typing = bubble('in typing', `<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Reading with Groq…</span>`);
+        pop(typing);
+        scrollDown();
+        sendBtn.disabled = true;
+        ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 30000);
+        const t0 = performance.now();
+        try {
+          const res = await C.requestAiScenes({ text, cast: state.cast, key: aiConf.key, model: aiConf.model, endpoint: aiEndpoint(), signal: ctrl.signal });
+          if (!sh.isConnected) return;
+          typing.remove();
+          showResults(res.rows, { text: `Read by Groq, ${res.model.split('/').pop()}, ${((performance.now() - t0) / 1000).toFixed(1)} s. Times are kept only when written in the line.`, ai: true });
+        } catch (err) {
+          if (!sh.isConnected) return;
+          typing.remove();
+          showResults(rule(), { text: 'Read by the built-in reader', ai: false }, `${C.aiErrorMessage(err)} The built-in reader was used instead.`);
+        } finally {
+          clearTimeout(timer);
+          ctrl = null;
+          if (sh.isConnected) sendBtn.disabled = false;
+        }
+      };
+      sendBtn.addEventListener('click', send);
       ta.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); send(); } });
       chat.addEventListener('change', e => { if (e.target.matches('[data-pick]')) updateAdd(); });
       $('[data-example]', sh).addEventListener('click', () => { ta.value = EXAMPLE; grow(); ta.focus(); });
       addBtn.addEventListener('click', () => {
-        const picks = $$('[data-pick]:checked', chat).map(x => parsed[Number(x.dataset.pick)]).filter(r => r && r.ok);
+        const picks = $$('[data-pick]:checked', chat).map(x => parsed[Number(x.dataset.pick)]).filter(row => row && row.ok);
         if (!picks.length) return;
         const ids = picks.map(() => C.uid());
         closeSheet();
         if (route.name !== 'scenes') go('scenes');
         commit(st => {
-          picks.forEach((r, i) => st.scenes.push({ id: ids[i], number: r.number, time: r.time, description: r.description, setting: r.setting, storyTime: r.storyTime, location: '', duration: null, castIds: [], notes: '' }));
+          picks.forEach((row, i) => st.scenes.push({ id: ids[i], number: row.number, time: row.time, description: row.description, setting: row.setting, storyTime: row.storyTime, location: row.location || '', duration: null, castIds: row.castIds || [], notes: '' }));
         }, { highlight: ids, message: `Added ${plural(picks.length, 'scene', 'scenes')}`, undoable: true });
+      });
+    }
+  });
+}
+
+/* ---------- AI helper settings ---------- */
+function openAiSettings({ returnTo = null } = {}) {
+  const viaProxy = !!CONFIG.aiProxy;
+  const saved = !!aiConf.key;
+  openSheet({
+    form: true,
+    title: 'AI helper',
+    sub: 'Groq reads pasted scene lists for you.',
+    body: `<div class="ai-intro"><span class="ai-badge" aria-hidden="true">${icon('sparkles', 22)}</span>
+        <p>When you paste a one-line order, Groq picks out each scene number, time, INT/EXT, DAY/NIGHT, set and character, and matches characters to your cast. A time is used only if it is written in the line. Nothing is added until you confirm.</p></div>
+      ${viaProxy ? `<p class="ai-status on">${icon('circle-check', 18)}<span>This site provides the AI. No key is needed.</span></p>` : `
+        <p class="ai-status ${saved ? 'on' : ''}">${icon(saved ? 'circle-check' : 'key-round', 18)}<span>${saved ? `A key is saved on this device (ends in ${esc(aiConf.key.slice(-4))}).` : 'No Groq key on this device yet.'}</span></p>
+        <div class="field" data-field="key">
+          <label for="d-key">Groq API key${saved ? ' <span class="opt">leave empty to keep the saved key</span>' : ''}</label>
+          <div class="control has-icon has-action">${icon('key-round', 18)}<input id="d-key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="gsk_…" ${saved ? '' : 'data-autofocus'} aria-describedby="d-key-err d-key-hint"><button type="button" class="ctl-btn" data-reveal aria-label="Show key" aria-pressed="false">${icon('eye', 18)}</button></div>
+          <p class="hint" id="d-key-hint">Create one at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>.</p>
+          <p class="err" id="d-key-err" role="alert"></p>
+        </div>`}
+      <div class="field" data-field="model">
+        <label for="d-model">Model</label>
+        <div class="control"><select id="d-model" name="model">${C.AI_MODELS.map(m => `<option value="${m.id}" ${aiConf.model === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
+        <p class="err" id="d-model-err" role="alert"></p>
+      </div>
+      <p class="hint share-hint">${icon('info', 16)}<span>${viaProxy ? 'Pasted lists go to this site’s server and on to Groq.' : 'The key stays in this browser. Evide sends it only to api.groq.com when you read a list. It is never put in share links or printouts.'}</span></p>`,
+    footer: `${saved && !viaProxy ? btn('Remove key', 'trash-2', 'data-remove', 'danger') : btn('Cancel', '', 'data-close')}<button type="submit" class="btn btn-primary btn-grow" data-save>${icon('check', 18)}<span>Save and test</span></button>`,
+    onMount: form => {
+      clearErrorOnInput(form);
+      const input = $('#d-key', form);
+      $('[data-reveal]', form)?.addEventListener('click', e => {
+        const b = e.currentTarget;
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        b.setAttribute('aria-pressed', show);
+        b.setAttribute('aria-label', show ? 'Hide key' : 'Show key');
+        b.innerHTML = icon(show ? 'eye-off' : 'eye', 18);
+      });
+      const saveBtn = $('[data-save]', form);
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (saveBtn.disabled) return;
+        const key = viaProxy ? '' : (C.trimmed(input.value) || aiConf.key);
+        const model = $('#d-model', form).value;
+        if (!viaProxy && !key) { showErrors(form, { key: 'Paste your Groq API key.' }); return; }
+        saveBtn.disabled = true;
+        $('span', saveBtn).textContent = 'Testing…';
+        try {
+          const models = await C.checkAiKey({ key, endpoint: aiEndpoint() });
+          if (models.length && !models.includes(model)) { showErrors(form, { model: 'This model isn’t available for this key. Pick the other one.' }); return; }
+          aiConf = { key, model };
+          saveAi();
+          ui.reader = 'ai'; saveUi();
+          toast('AI helper is on');
+          if (returnTo) returnTo(); else closeSheet();
+        } catch (err) {
+          showErrors(form, { key: C.aiErrorMessage(err) });
+        } finally {
+          if (form.isConnected) { saveBtn.disabled = false; $('span', saveBtn).textContent = 'Save and test'; }
+        }
+      });
+      $('[data-remove]', form)?.addEventListener('click', () => {
+        aiConf = { key: '', model: aiConf.model };
+        saveAi();
+        toast('Groq key removed from this device');
+        if (returnTo) returnTo(); else openAiSettings();
       });
     }
   });
@@ -1117,7 +1277,8 @@ function openMore() {
     title: 'More',
     cls: 'sheet-menu',
     body: `<div class="menu">
-      <button type="button" class="menu-item" data-m="demo">${icon('sparkles', 20)}<span><strong>Load demo day</strong><span>A finished sheet for മഴയോർമ്മ, to try things out</span></span></button>
+      <button type="button" class="menu-item" data-m="ai">${icon('sparkles', 20)}<span><strong>AI helper</strong><span>${aiReady() ? `On: Groq reads pasted scene lists (${esc((C.AI_MODELS.find(m => m.id === aiConf.model) || C.AI_MODELS[0]).label.split(',')[0])})` : 'Add a Groq key so AI can read pasted scene lists'}</span></span></button>
+      <button type="button" class="menu-item" data-m="demo">${icon('clapperboard', 20)}<span><strong>Load demo day</strong><span>A sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali), from public cast and crew details</span></span></button>
       <button type="button" class="menu-item" data-m="paste">${icon('clipboard-paste', 20)}<span><strong>Paste scene list</strong><span>Turn your one-line order into scenes</span></span></button>
       <button type="button" class="menu-item" data-m="print">${icon('printer', 20)}<span><strong>Print or save PDF</strong><span>A clean paper copy of the sheet</span></span></button>
       <button type="button" class="menu-item is-danger" data-m="clear">${icon('trash-2', 20)}<span><strong>Clear everything</strong><span>Start a blank day on this device</span></span></button>
@@ -1128,6 +1289,7 @@ function openMore() {
       if (!b) return;
       const m = b.dataset.m;
       if (m === 'demo') loadDemo();
+      if (m === 'ai') openAiSettings();
       if (m === 'paste') openPaste();
       if (m === 'print') { await closeSheet(); printSheet(); }
       if (m === 'clear') clearAll();
@@ -1142,7 +1304,7 @@ function hasData() {
 
 async function loadDemo() {
   if (hasData()) {
-    const ok = await confirmSheet({ title: 'Replace this sheet?', body: 'The demo day replaces what is on this device now. You can undo right after.', confirm: 'Load demo day', ic: 'sparkles' });
+    const ok = await confirmSheet({ title: 'Replace this sheet?', body: 'The demo day replaces what is on this device now. You can undo right after.', confirm: 'Load demo day', ic: 'clapperboard' });
     if (!ok) return;
   } else if (dlg().open) await closeSheet();
   dismissUndoToasts();

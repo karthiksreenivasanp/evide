@@ -118,7 +118,7 @@ export function formatStamp(iso) {
 
 /* ---------- model ---------- */
 export function emptyDay() {
-  return { date: '', location: '', generalCall: '', title: '', dayNumber: '', wrapTime: '', notes: '' };
+  return { date: '', location: '', generalCall: '', title: '', dayNumber: '', wrapTime: '', notes: '', company: '', director: '' };
 }
 
 export function emptyState() {
@@ -167,7 +167,9 @@ export function normalizeState(raw) {
     title: trimmed(d.title, 120),
     dayNumber: trimmed(d.dayNumber, 8),
     wrapTime: isValidTime(d.wrapTime) ? d.wrapTime : '',
-    notes: trimmed(d.notes, 2000)
+    notes: trimmed(d.notes, 2000),
+    company: trimmed(d.company, 120),
+    director: trimmed(d.director, 120)
   };
   const seen = new Set();
   state.cast = (Array.isArray(raw.cast) ? raw.cast : []).map(normCast).filter(Boolean).filter(c => (seen.has(c.id) ? false : seen.add(c.id)));
@@ -419,6 +421,213 @@ export function parseSceneList(text) {
   return String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 200).map(parseSceneLine);
 }
 
+/* ---------- AI scene reader (Groq, OpenAI-compatible API) ---------- */
+export const AI_ENDPOINT = 'https://api.groq.com/openai/v1';
+export const AI_MODELS = [
+  { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B, most accurate' },
+  { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B, fastest' }
+];
+export const AI_DEFAULT_MODEL = AI_MODELS[0].id;
+
+const nullable = (type, extra = {}) => ({ type: [type, 'null'], ...extra });
+export const AI_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['scenes', 'skipped'],
+  properties: {
+    scenes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['line', 'number', 'time', 'description', 'setting', 'story_time', 'location', 'characters'],
+        properties: {
+          line: { type: 'integer' },
+          number: nullable('string'),
+          time: nullable('string'),
+          description: { type: 'string' },
+          setting: nullable('string', { enum: ['INT', 'EXT', 'INT/EXT', null] }),
+          story_time: nullable('string', { enum: ['DAY', 'NIGHT', null] }),
+          location: nullable('string'),
+          characters: { type: 'array', items: { type: 'string' } }
+        }
+      }
+    },
+    skipped: {
+      type: 'array',
+      items: { type: 'object', additionalProperties: false, required: ['line', 'reason'], properties: { line: { type: 'integer' }, reason: { type: 'string' } } }
+    }
+  }
+};
+
+const AI_SYSTEM = `You read scene lists for a Malayalam film call sheet. Lines may be in Malayalam, English, Manglish (Malayalam in Latin letters) or a mix. Each input line starts with its line number and "|".
+Return one item in "scenes" for every line that describes a scene to shoot, and one item in "skipped" for every other line (headings, breaks, notes), with a short reason.
+For each scene:
+- line: the line number it came from.
+- number: the scene number exactly as written (for example "18" or "18A"), or null.
+- time: the shooting time as 24-hour HH:mm, only when a clock time is written on that line ("8:30 AM" is "08:30", "2 PM" is "14:00", "14.30" is "14:30"). Words like morning, noon, evening or after lunch are not times: return null. Never guess a time.
+- description: the scene description copied word for word from the line, without the scene number and the time. Keep the original language, script and spelling.
+- setting: INT, EXT or INT/EXT only if the line says so (int, ext, interior, exterior, inside, outside, അകത്ത്, പുറത്ത്), otherwise null.
+- story_time: DAY or NIGHT only if the line gives the story time (day, night, പകൽ, രാത്രി), otherwise null. "Night market" or "night bus" are names, not story time.
+- location: the set or place named on the line, copied as written, otherwise null.
+- characters: names of characters on the line, reduced to the base name (രവിയും becomes രവി, Meerayum becomes Meera). Prefer the spelling from the known cast list when a name matches it.
+Never invent anything that is not on the line.`;
+
+export function aiLines(text) {
+  return String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 200);
+}
+
+export function buildAiRequest(text, cast = [], model = AI_DEFAULT_MODEL) {
+  const lines = aiLines(text);
+  const known = cast.length
+    ? 'Known cast (character, then actor):\n' + cast.map(c => `- ${c.character} (${c.name})`).join('\n')
+    : 'Known cast: none yet.';
+  return {
+    model,
+    temperature: 0,
+    max_completion_tokens: 4096,
+    response_format: { type: 'json_schema', json_schema: { name: 'scene_list', strict: true, schema: AI_SCHEMA } },
+    messages: [
+      { role: 'system', content: AI_SYSTEM },
+      { role: 'user', content: `${known}\n\nScene list:\n${lines.map((l, i) => `${i + 1}| ${l}`).join('\n')}` }
+    ]
+  };
+}
+
+/** Every clock time written in a piece of text, as HH:mm. */
+export function allTimesInText(text) {
+  const out = [];
+  let rest = String(text || '');
+  for (let guard = 0; guard < 20; guard++) {
+    const t = findTimeInText(rest);
+    if (!t) break;
+    out.push(t.value);
+    rest = rest.slice(t.index + t.length);
+  }
+  return out;
+}
+
+const CHILLU = { 'ൺ': 'ണ്', 'ൻ': 'ന്', 'ർ': 'ര്', 'ൽ': 'ല്', 'ൾ': 'ള്', 'ൿ': 'ക്' };
+const fold = s => String(s || '').toLowerCase().normalize('NFC').replace(/[ൺൻർൽൾൿ]/g, c => CHILLU[c]).replace(/["'“”‘’.,()]/g, '').replace(/\s+/g, ' ').trim();
+// Malayalam names take suffixes (ജോസ്മോൻ + ഉം = ജോസ്മോനും), so compare on the stem without a final virama.
+const stem = s => s.replace(/\u0D4D$/, '');
+
+/** Match character names (any language, inflected forms too) to cast members. */
+export function matchCast(names, cast) {
+  const ids = [];
+  const unknown = [];
+  const keysFor = c => {
+    const parts = [c.name, ...String(c.character || '').split('/')].map(fold).filter(Boolean);
+    const words = parts.flatMap(p => p.split(' ')).filter(w => w.length >= 3);
+    return [...new Set([...parts, ...words].map(stem))];
+  };
+  const table = cast.map(c => ({ id: c.id, keys: keysFor(c) }));
+  for (const raw of names || []) {
+    const n = stem(fold(raw));
+    if (!n) continue;
+    const hit = table.find(t => t.keys.some(k => k === n || (k.length >= 3 && (n.startsWith(k) || k.startsWith(n) && n.length >= 3))));
+    if (hit) { if (!ids.includes(hit.id)) ids.push(hit.id); } else if (!unknown.includes(raw.trim())) unknown.push(raw.trim());
+  }
+  return { ids, unknown };
+}
+
+/**
+ * Turn the model's JSON into rows, checking it against the pasted text:
+ * a time is kept only if it is written on that line, and wording is kept only if it was copied, not rewritten.
+ */
+export function rowsFromAi(result, text, cast = []) {
+  const lines = aiLines(text);
+  const items = new Map();
+  for (const it of Array.isArray(result?.scenes) ? result.scenes : []) {
+    const i = Number(it?.line) - 1;
+    if (Number.isInteger(i) && lines[i] != null && !items.has(i)) items.set(i, it);
+  }
+  const skipped = new Map();
+  for (const s of Array.isArray(result?.skipped) ? result.skipped : []) {
+    const i = Number(s?.line) - 1;
+    if (Number.isInteger(i) && lines[i] != null) skipped.set(i, trimmed(s.reason, 160));
+  }
+  return lines.map((line, i) => {
+    const rule = parseSceneLine(line);
+    const it = items.get(i);
+    if (!it) {
+      if (skipped.has(i)) return { ...rule, number: '', time: '', setting: '', storyTime: '', description: line, castIds: [], unknownCast: [], location: '', source: 'ai', ok: false, issues: [`Not a scene: ${skipped.get(i) || 'skipped'}`] };
+      return { ...rule, castIds: [], unknownCast: [], location: '', source: 'rule' };
+    }
+    const flat = fold(line);
+    const num = trimmed(it.number, 12).toUpperCase();
+    const number = num && flat.includes(num.toLowerCase()) ? num : rule.number;
+    const times = allTimesInText(line);
+    const time = isValidTime(it.time) && times.includes(it.time) ? it.time : (times[0] || '');
+    const desc = trimmed(it.description, 600);
+    const description = desc && flat.includes(fold(desc)) ? desc : rule.description;
+    const setting = SETTINGS.includes(it.setting) ? it.setting : rule.setting;
+    const storyTime = STORY_TIMES.includes(it.story_time) ? it.story_time : rule.storyTime;
+    const loc = trimmed(it.location, 160);
+    const location = loc && flat.includes(fold(loc)) ? loc : '';
+    const { ids, unknown } = matchCast(it.characters, cast);
+    const issues = [];
+    if (!number) issues.push('No scene number found');
+    if (!time) issues.push('No time found');
+    if (!description) issues.push('No description found');
+    return { line, number, time, description, setting, storyTime, location, castIds: ids, unknownCast: unknown, issues, ok: issues.length === 0, source: 'ai' };
+  });
+}
+
+export class AiError extends Error {
+  constructor(status, detail = '') { super(detail || `AI request failed (${status})`); this.status = status; this.detail = detail; }
+}
+
+export function aiErrorMessage(err) {
+  if (err && err.name === 'AbortError') return 'Groq took too long to answer.';
+  const s = err && err.status;
+  if (s === 401 || s === 403) return 'Groq rejected the API key. Check it in AI helper.';
+  if (s === 429) return 'Groq’s rate limit was reached. Wait a minute and try again.';
+  if (s === 404 || (s === 400 && /model/i.test(err.detail || ''))) return 'That Groq model isn’t available. Pick another one in AI helper.';
+  if (s >= 500) return 'Groq is having trouble right now. Try again shortly.';
+  if (s === 0 || s == null) return err && err.detail === 'bad-json' ? 'Groq sent back something Evide couldn’t read.' : 'Couldn’t reach Groq. Check the internet connection.';
+  return `Groq couldn’t read the list (${s}).`;
+}
+
+function aiHeaders(key) {
+  const h = { 'Content-Type': 'application/json' };
+  if (key) h.Authorization = `Bearer ${key}`;
+  return h;
+}
+
+export async function requestAiScenes({ text, cast = [], key = '', model = AI_DEFAULT_MODEL, endpoint = AI_ENDPOINT, fetchImpl = globalThis.fetch, signal } = {}) {
+  let res;
+  try {
+    res = await fetchImpl(`${endpoint}/chat/completions`, { method: 'POST', headers: aiHeaders(key), body: JSON.stringify(buildAiRequest(text, cast, model)), signal });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    throw new AiError(0, 'network');
+  }
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.json())?.error?.message || ''; } catch { /* ignore */ }
+    throw new AiError(res.status, detail);
+  }
+  let parsed;
+  let data;
+  try {
+    data = await res.json();
+    parsed = JSON.parse(data?.choices?.[0]?.message?.content || '');
+  } catch { throw new AiError(0, 'bad-json'); }
+  if (!parsed || !Array.isArray(parsed.scenes)) throw new AiError(0, 'bad-json');
+  return { rows: rowsFromAi(parsed, text, cast), model: data.model || model };
+}
+
+export async function checkAiKey({ key = '', endpoint = AI_ENDPOINT, fetchImpl = globalThis.fetch, signal } = {}) {
+  let res;
+  try { res = await fetchImpl(`${endpoint}/models`, { headers: aiHeaders(key), signal }); } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    throw new AiError(0, 'network');
+  }
+  if (!res.ok) throw new AiError(res.status);
+  try { const j = await res.json(); return (j.data || []).map(m => m.id); } catch { return []; }
+}
+
 /* ---------- storage ---------- */
 export function loadState(storage) {
   let raw = null;
@@ -469,7 +678,7 @@ export function sharePayload(state, { includeNotes = false, now = new Date() } =
   return {
     v: 1,
     g: now.toISOString(),
-    d: [d.date, d.location, d.generalCall, d.title, d.dayNumber, d.wrapTime, d.notes],
+    d: [d.date, d.location, d.generalCall, d.title, d.dayNumber, d.wrapTime, d.notes, d.company, d.director],
     c: state.cast.map(c => [c.name, c.character, c.callTime]),
     s: state.scenes.map(s => [s.number, s.description, s.time, s.setting, s.storyTime, s.location, s.castIds.map(id => idx.get(id)).filter(i => i != null), s.duration || 0, includeNotes ? s.notes : ''])
   };
@@ -479,7 +688,7 @@ export function stateFromPayload(p) {
   if (!p || p.v !== 1 || !Array.isArray(p.d) || !Array.isArray(p.c) || !Array.isArray(p.s)) throw new Error('bad-shape');
   const cast = p.c.map((r, i) => ({ id: 'c' + i, name: r[0], character: r[1], callTime: r[2] }));
   const raw = {
-    day: { date: p.d[0], location: p.d[1], generalCall: p.d[2], title: p.d[3], dayNumber: p.d[4], wrapTime: p.d[5], notes: p.d[6] },
+    day: { date: p.d[0], location: p.d[1], generalCall: p.d[2], title: p.d[3], dayNumber: p.d[4], wrapTime: p.d[5], notes: p.d[6], company: p.d[7], director: p.d[8] },
     cast,
     scenes: p.s.map((r, i) => ({ id: 's' + i, number: r[0], description: r[1], time: r[2], setting: r[3], storyTime: r[4], location: r[5], castIds: (Array.isArray(r[6]) ? r[6] : []).map(n => 'c' + n), duration: r[7] || null, notes: r[8] || '' }))
   };
@@ -525,22 +734,42 @@ export function shareMessage(state, url) {
 }
 
 /* ---------- demo ---------- */
+/**
+ * Sample day for Minnal Murali (2021). Cast, characters, crew and filming places are public
+ * (film credits; Onmanorama interview with production designer Manu Jagadh, 4 Jan 2022).
+ * The scene list and every timing are illustrative, written for this demo, not the production's schedule.
+ */
+export const DEMO_NOTE = 'Sample sheet for the Evide demo. Cast, crew and places are public details of Minnal Murali (2021); the scenes and timings are made up.';
+
 export function demoState() {
-  const ravi = uid(), meera = uid(), suresh = uid();
+  const jaison = uid(), josemon = uid(), shibu = uid(), usha = uid(), biji = uid(), saajan = uid();
   return normalizeState({
     day: {
-      date: '2026-12-15', location: 'Ollur, Thrissur', generalCall: '06:00', title: 'മഴയോർമ്മ (Mazhayorma)', dayNumber: '04', wrapTime: '17:30',
-      notes: 'Report to the indicated set. Follow costume continuity notes. Confirm revised timings with the production coordinator.'
+      date: '2026-12-15',
+      location: 'Kurukkanmoola set, Byrakuppa',
+      generalCall: '06:00',
+      title: 'മിന്നൽ മുരളി (Minnal Murali)',
+      dayNumber: '27',
+      wrapTime: '19:30',
+      company: 'Weekend Blockbusters',
+      director: 'Basil Joseph',
+      notes: `Unit base at the junction set. Keep Jaison’s shirt and mundu from Sc 12 for Sc 23 and Sc 40. Generator and lighting check for the carnival at 17:00.\n\n${DEMO_NOTE}`
     },
     cast: [
-      { id: ravi, name: 'Arjun Krishnan', character: 'രവി / Ravi', callTime: '06:30' },
-      { id: meera, name: 'Anjali Lakshmi', character: 'മീര / Meera', callTime: '07:00' },
-      { id: suresh, name: 'Vishnu Menon', character: 'സുരേഷ് / Suresh', callTime: '13:00' }
+      { id: jaison, name: 'Tovino Thomas', character: 'ജെയ്സൺ / Jaison', callTime: '06:30' },
+      { id: josemon, name: 'Vasisht Umesh', character: 'ജോസ്മോൻ / Josemon', callTime: '07:00' },
+      { id: shibu, name: 'Guru Somasundaram', character: 'ഷിബു / Shibu', callTime: '09:30' },
+      { id: usha, name: 'Shelly Kishore', character: 'ഉഷ / Usha', callTime: '10:00' },
+      { id: biji, name: 'Femina George', character: 'ബ്രൂസ് ലീ ബിജി / Bruce Lee Biji', callTime: '12:30' },
+      { id: saajan, name: 'Baiju Santhosh', character: 'എസ്.ഐ. സാജൻ / S.I. Saajan', callTime: '14:30' }
     ],
     scenes: [
-      { id: uid(), number: '18', description: 'ഏറെ നാളുകൾക്കുശേഷം രവി വീട്ടിലെത്തുന്നു. മീരയുമായി സംസാരിക്കുന്നു.', time: '08:30', setting: 'INT', storyTime: 'DAY', location: 'Location A, Ollur', duration: 90, castIds: [ravi, meera], notes: 'Old photograph, table, travel bag. Soft window light. Ravi in blue shirt and mundu.' },
-      { id: uid(), number: '24', description: 'രവിയും മീരയും വീട്ടുമുറ്റത്ത് സംസാരിക്കുന്നു.', time: '10:30', setting: 'EXT', storyTime: 'DAY', location: 'Location A, Ollur', duration: 75, castIds: [ravi, meera], notes: 'Courtyard, chair, natural daylight. Keep Scene 18 costume.' },
-      { id: uid(), number: '32', description: 'രവി പഴയ സുഹൃത്തായ സുരേഷിനെ ചായക്കടയിൽ കണ്ടുമുട്ടുന്നു.', time: '14:00', setting: 'EXT', storyTime: 'DAY', location: 'Location B, tea shop', duration: 120, castIds: [ravi, suresh], notes: 'Tea glasses, newspaper, benches, three background customers. Manage roadside noise.' }
+      { id: uid(), number: '12', description: 'ജെയ്സൺ തയ്യൽക്കടയിൽ ഒരു കോട്ട് തുന്നുന്നു. Josemon watches from the doorway.', time: '07:30', setting: 'INT', storyTime: 'DAY', location: 'Tailor shop set, junction', duration: 90, castIds: [jaison, josemon], notes: 'Treadle sewing machine, measuring tape, half-stitched shirts on hangers. Josemon’s round glasses.' },
+      { id: uid(), number: '23', description: 'Jaison tests how fast he can run along the river; Josemon keeps time on a stopwatch.', time: '09:30', setting: 'EXT', storyTime: 'DAY', location: 'Riverbank, Byrakuppa', duration: 90, castIds: [jaison, josemon], notes: 'Stacked river stones by art team. Safety swimmer on standby. Keep phones and the stopwatch dry.' },
+      { id: uid(), number: '31', description: 'ഷിബു ചായക്കടയിൽ ചായ അടിക്കുന്നു; ഉഷ കടയുടെ മുന്നിലൂടെ നടന്നുപോകുന്നു.', time: '11:30', setting: 'INT', storyTime: 'DAY', location: 'Tea shop set, junction', duration: 60, castIds: [shibu, usha], notes: 'Tea glasses, snack jars, kettle on the boil, transistor radio. Six background villagers.' },
+      { id: uid(), number: '40', description: 'Bruce Lee Biji runs her karate class on the school ground; Jaison stops to watch.', time: '13:30', setting: 'EXT', storyTime: 'DAY', location: 'School ground set', duration: 90, castIds: [biji, jaison], notes: 'Twelve child background artists in karate uniforms, mats, whistle.' },
+      { id: uid(), number: '46', description: 'S.I. Saajan questions Jaison at the police station.', time: '15:30', setting: 'INT', storyTime: 'DAY', location: 'Police station set', duration: 60, castIds: [saajan, jaison], notes: 'Police jeep parked outside, case files, wall clock set to 4:10.' },
+      { id: uid(), number: '58', description: 'ക്രിസ്മസ് കാർണിവൽ: crowds, stalls and the giant wheel lit up for the night.', time: '18:00', setting: 'EXT', storyTime: 'NIGHT', location: 'Carnival ground, Byrakuppa', duration: 75, castIds: [jaison, biji, josemon], notes: 'Giant wheel lights, 80 background artists, generator check at 17:00.' }
     ]
   });
 }

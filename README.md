@@ -5,9 +5,9 @@ A small call sheet app for Malayalam film shoots. *Evide* means “where” in M
 - **Live app:** https://www.karthiksreenivasanp.social/evide/ (no sign-in; https://karthiksreenivasanp.github.io/evide/ redirects there)
 - **Design:** [Figma file](https://www.figma.com/design/Gdisv5pXUYCXuALdne6pac): color variables, Anek Malayalam text styles, components, phone and laptop screens
 
-| Call sheet | Day view | Edit scene | Paste a list |
+| Call sheet | Day view | Edit scene | AI scene reader |
 |---|---|---|---|
-| ![Call sheet on a phone](docs/screenshots/1-phone-call-sheet.png) | ![Day view](docs/screenshots/2-phone-day-view.png) | ![Edit scene](docs/screenshots/3-phone-edit-scene.png) | ![Paste a scene list](docs/screenshots/4-phone-paste-list.png) |
+| ![Call sheet on a phone](docs/screenshots/1-phone-call-sheet.png) | ![Day view](docs/screenshots/2-phone-day-view.png) | ![Edit scene](docs/screenshots/3-phone-edit-scene.png) | ![AI scene reader](docs/screenshots/4-phone-ai-reader.png) |
 
 ![Laptop: editor with the live call sheet](docs/screenshots/5-laptop-editor-live-sheet.png)
 
@@ -15,15 +15,28 @@ A small call sheet app for Malayalam film shoots. *Evide* means “where” in M
 
 | Part | What you can do |
 |---|---|
-| **Shoot day** | Date, base location and general call (required), plus production title, day number, expected wrap and notes for the unit. A readiness card shows what is still missing. |
+| **Shoot day** | Date, base location and general call (required), plus production title, company, director, day number, expected wrap and notes for the unit. A readiness card shows what is still missing. |
 | **Scenes** | Add, edit and delete scenes: number (text, so `18A` works), one-line description, shooting time. Optional: INT/EXT, DAY/NIGHT, set or location, duration, cast in the scene, preparation notes. Always sorted by shooting time. |
 | **Cast** | Add, edit and delete artists: name, character, call time, and which scenes they are in. Warns when an artist is called after their first scene starts. |
 | **Call sheet** | One time-ordered schedule: crew call, artist calls, scenes, wrap. Switch between a list and a day view (calendar grid). Tap an artist to see only their day. |
-| **Paste a scene list** | Paste a one-line order (Malayalam, English or Manglish). Evide reads scene numbers and times, keeps your wording, flags lines with no time instead of guessing, and adds nothing until you confirm. This is a rule-based parser, not AI. |
+| **Paste a scene list** | Paste a one-line order (Malayalam, English or Manglish) into a chat-style reader. With **AI (Groq)** on, the model picks out scene number, time, INT/EXT, DAY/NIGHT, set and characters, and matches characters to your cast, including Malayalam forms like ജോസ്മോനും. Without a key, the **built-in reader** (rule-based, not AI) picks out numbers and times. Either way nothing is added until you confirm. |
 | **Share** | Read-only link (WhatsApp, copy, or the phone’s share menu). The sheet travels inside the link itself, so no server or account is involved. Preparation notes are left out unless you switch them on. |
 | **Print** | Clean paper copy or PDF through the browser’s print dialog. |
 
-Everything saves automatically in the browser (`localStorage`). Deletes, clears and imports can be undone from the toast. A demo day (“മഴയോർമ്മ”, fictional) is one tap away.
+Everything saves automatically in the browser (`localStorage`). Deletes, clears and imports can be undone from the toast.
+
+### Demo day: മിന്നൽ മുരളി (Minnal Murali)
+
+One tap loads a sample day built from public details of *Minnal Murali* (2021): Weekend Blockbusters, directed by Basil Joseph; Tovino Thomas as Jaison, Vasisht Umesh as Josemon, Guru Somasundaram as Shibu, Shelly Kishore as Usha, Femina George as “Bruce Lee” Biji and Baiju Santhosh as S.I. Saajan; sets built at Byrakuppa on the Karnataka–Wayanad border for the village of Kurukkanmoola (production designer Manu Jagadh, [Onmanorama, 4 Jan 2022](https://www.onmanorama.com/entertainment/interviews/2022/01/04/manu-jagadh-art-director-minnal-murali-set.html)). The scene list and every timing are made up for the demo and say so on the sheet. No film frames, posters or screenplay text are included.
+
+## AI scene reader (Groq)
+
+- **Model:** `openai/gpt-oss-120b` by default (`openai/gpt-oss-20b` for speed), called through Groq’s OpenAI-compatible API with a strict JSON schema and temperature 0.
+- **No guessing:** Evide checks the reply against the pasted text. A time is kept only if it is written on that line, a description only if it was copied rather than rewritten, a set only if its words are on the line. Lines like “after lunch” come back flagged, not filled in.
+- **If Groq fails** (bad key, rate limit, no network), Evide says why and uses the built-in reader instead.
+- **Where the key lives:** open **More → AI helper**, paste a Groq key, and it is tested and saved in that browser only (`localStorage`, key `evide:ai`). It is sent only to `api.groq.com`, never to share links or printouts, and never committed. GitHub blocks Groq keys in public repositories with push protection, and a key published in a static site can be copied by anyone.
+- **AI for every visitor:** deploy `worker/groq-proxy.js` (a Cloudflare Worker that holds the key as a secret), then set its URL as `aiProxy` in `js/config.js`. The app then needs no key in the browser.
+- **Try the real API from a terminal:** `GROQ_API_KEY=… node tests/ai-live.mjs`.
 
 ## Run it
 
@@ -38,11 +51,11 @@ Any static file server works; ES modules need `http://`, not `file://`.
 ## Tests
 
 ```bash
-npm test                          # 18 unit tests for the core logic (Node 20+)
+npm test                          # 26 unit tests: core logic, AI reply checks, proxy worker (Node 20+)
 python3 tests/e2e.py http://localhost:8080/   # browser walkthrough of every option (needs Playwright)
 ```
 
-The unit tests cover time formatting (12 AM / 12 PM), sorting, validation, the schedule merge and per-artist filter, late-call warnings, the paste parser, share link encoding, Malayalam round trips through storage, and recovery from corrupt saved data. The browser test runs every feature at 390 px and 1440 px, and checks layout and horizontal overflow at 360, 430, 768, 1024, 1280 and 1920 px.
+The unit tests cover time formatting (12 AM / 12 PM), sorting, validation, the schedule merge and per-artist filter, late-call warnings, the paste parser, the AI request and reply checks (invented times dropped, rewritten text replaced, Malayalam name matching, error messages), share link encoding, Malayalam round trips through storage, recovery from corrupt saved data, and the proxy worker. The browser test runs every feature at 390 px and 1440 px, including the AI reader against a mocked Groq API, and checks layout and horizontal overflow at 360, 430, 768, 1024, 1280 and 1920 px.
 
 ## Deploy
 
@@ -53,11 +66,13 @@ GitHub Pages serves the `gh-pages` branch. Pushing to `main` runs the unit tests
 ```
 index.html            app shell
 css/app.css           all styles, including print and reduced motion
-js/core.js            pure logic: model, validation, sorting, schedule, parser, share codec (no DOM)
+js/core.js            pure logic: model, validation, sorting, schedule, parsers, AI request and checks, share codec (no DOM)
 js/app.js             UI: routing, rendering, dialogs, animations
 js/icons.js           Lucide icons, inlined
+js/config.js          site settings (optional AI proxy URL)
+worker/groq-proxy.js  optional server that keeps the Groq key
 assets/               logo, Anek Malayalam font files
-tests/                unit tests (node:test) and browser test (Playwright)
+tests/                unit tests (node:test), browser test (Playwright), live Groq check
 ```
 
 Routing uses the URL hash (`#/day`, `#/scenes`, `#/cast`, `#/sheet`, `#/s/<link>` for shared sheets), so it works on GitHub Pages without server rules.
@@ -71,4 +86,5 @@ Colors come from the logo: the green felt (`#0C4B22`) and the hand (`#FEA575`). 
 - One shoot day per device. Multiple days, collaboration and live sync are not built.
 - Share links are snapshots. Change the sheet and you need to send a new link.
 - Encoding is not encryption: anyone with a link can read it.
-- The sample production, cast and locations are fictional.
+- The AI reader on the public site needs each visitor’s own Groq key until the proxy is deployed.
+- The demo day uses public cast, crew and place names of a real film; its scenes and timings are invented.

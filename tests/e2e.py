@@ -60,7 +60,8 @@ async def flow(browser, name, vp, mobile):
     ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
     await ctx.grant_permissions(['clipboard-read', 'clipboard-write'], origin=URL.rstrip('/'))
     page = await ctx.new_page()
-    page.on('console', lambda m: errors.append(f'{name} console.{m.type}: {m.text}') if m.type in ('error', 'warning') else None)
+    # The 401 from the deliberately rejected Groq key is expected; anything else is a failure.
+    page.on('console', lambda m: errors.append(f'{name} console.{m.type}: {m.text}') if m.type in ('error', 'warning') and 'status of 401' not in m.text else None)
     page.on('pageerror', lambda e: errors.append(f'{name} pageerror: {e}'))
     await page.add_init_script('window.__printed = 0; window.print = () => { window.__printed++; };')
     await page.goto(URL)
@@ -168,15 +169,17 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: add button disabled before parsing', await page.is_disabled('#sheet [data-add]'))
     await page.click('#sheet [data-example]')
     await page.click('#sheet [data-send]'); await page.wait_for_timeout(500)
-    ok(f'{name}: importer finds 4 lines, 3 ready', 'Found 4 lines. 3 are ready to add.' in await page.inner_text('#chat'))
-    ok(f'{name}: flagged line explains missing time', 'No time found' in await page.inner_text('#chat .res.bad'))
-    ok(f'{name}: duplicate note for Scene 18', 'already on the sheet' in await page.inner_text('#chat'))
+    ok(f'{name}: built-in reader is the default without a key', await page.get_attribute('#sheet [data-reader=rule]', 'aria-checked') == 'true')
+    chat_txt = await page.inner_text('#chat')
+    ok(f'{name}: importer finds 6 lines, 3 ready', 'Found 6 lines. 3 are ready to add.' in chat_txt, chat_txt[-300:])
+    ok(f'{name}: flagged line explains missing time', 'No time found' in chat_txt)
+    ok(f'{name}: result names the reader', 'Read by the built-in reader' in chat_txt)
     await page.screenshot(path=f'{OUT}{name}-06-paste.png')
-    await page.uncheck('#chat [data-pick="0"]')
+    await page.uncheck('#chat [data-pick="1"]')
     ok(f'{name}: add label follows selection', 'Add 2 scenes' in await page.inner_text('#sheet [data-add]'))
     await page.click('#sheet [data-add]'); await wait_closed(page); await page.wait_for_timeout(600)
     nums = await page.locator('.sc-card .badge-scene').all_inner_texts()
-    ok(f'{name}: imported scenes added and sorted', nums == ['Scene 24', 'Scene 18', 'Scene 24', 'Scene 32'] , str(nums))
+    ok(f'{name}: imported scenes added and sorted', nums == ['Scene 24', 'Scene 18', 'Scene 62', 'Scene 63'] , str(nums))
 
     # call sheet
     if wide: await page.click('#sidebar a[href="#/sheet"]')
@@ -187,7 +190,7 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: hero has title, place and call', 'മഴയോർമ്മ' in hero and 'Mazhayorma' in hero and 'Ollur, Thrissur' in hero and '6:00' in hero and 'Tuesday, 15 December 2026' in hero, hero)
     times = await page.locator('.schedule .ev-time').all_inner_texts()
     flat = [t.replace('\n', ' ') for t in times]
-    ok(f'{name}: schedule in time order', flat == ['6:00 AM', '6:30 AM', '6:45 AM', '7:00 AM', '8:30 AM', '10:30 AM', '2:00 PM', '5:30 PM'], str(flat))
+    ok(f'{name}: schedule in time order', flat == ['6:00 AM', '6:30 AM', '6:45 AM', '7:00 AM', '8:30 AM', '10:30 AM', '1:00 PM', '5:30 PM'], str(flat))
     await no_overflow(page, f'{name} sheet')
     await page.screenshot(path=f'{OUT}{name}-07-sheet.png', full_page=True)
     # person filter
@@ -265,6 +268,76 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: damaged link shows clear error', 'can’t be opened' in await p2.inner_text('#main'))
     await ctx2.close()
 
+    # AI reader with Groq mocked (no real key is used in the browser)
+    calls = {'chat': 0, 'models': 0, 'auth': ''}
+    mode = {'chat': 200}
+    canned = {"scenes": [
+        {"line": 2, "number": "61", "time": "07:15", "description": "Jaison and Josemon test his strength on the mango tree.", "setting": "EXT", "story_time": "DAY", "location": "mango tree", "characters": ["Jaison", "Josemon"]},
+        {"line": 3, "number": "62", "time": "10:30", "description": "ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു.", "setting": None, "story_time": "DAY", "location": "ചായക്കട", "characters": ["ഷിബു"]},
+        {"line": 4, "number": "63", "time": "13:00", "description": "Biji travel agency-il ticket book cheyyunnu.", "setting": "INT", "story_time": "DAY", "location": "travel agency", "characters": ["Biji"]},
+        {"line": 6, "number": "64", "time": "15:00", "description": "Saajan and Jaison at the police station, after lunch", "setting": None, "story_time": None, "location": "police station", "characters": ["Saajan", "Arjun"]}],
+        "skipped": [{"line": 1, "reason": "day heading"}, {"line": 5, "reason": "lunch break"}]}
+    async def r_models(route):
+        calls['models'] += 1
+        await route.fulfill(status=200, content_type='application/json', body=json.dumps({"data": [{"id": "openai/gpt-oss-120b"}, {"id": "openai/gpt-oss-20b"}]}))
+    async def r_chat(route):
+        calls['chat'] += 1
+        calls['auth'] = route.request.headers.get('authorization', '')
+        if mode['chat'] != 200:
+            await route.fulfill(status=mode['chat'], content_type='application/json', body=json.dumps({"error": {"message": "Invalid API Key"}}))
+            return
+        await asyncio.sleep(0.6)
+        await route.fulfill(status=200, content_type='application/json', body=json.dumps({"model": "openai/gpt-oss-120b", "choices": [{"message": {"content": json.dumps(canned)}}]}))
+    await page.route('https://api.groq.com/openai/v1/models', r_models)
+    await page.route('https://api.groq.com/openai/v1/chat/completions', r_chat)
+    if wide: await page.click('#sidebar a[href="#/scenes"]')
+    else: await page.click('#tabbar a[href="#/scenes"]')
+    await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] #paste-input'); await page.wait_for_timeout(400)
+    await page.fill('#paste-input', 'draft text kept')
+    await page.click('#sheet [data-reader=ai]'); await page.wait_for_selector('#sheet[open] #d-key'); await page.wait_for_timeout(350)
+    ok(f'{name}: AI chip without key opens AI helper', await page.is_visible('#sheet h2:has-text("AI helper")'))
+    await page.click('[data-save]'); await page.wait_for_timeout(300)
+    ok(f'{name}: empty key is rejected', 'Paste your Groq API key' in await page.inner_text('#sheet .field[data-field=key] .err'))
+    await page.fill('#d-key', 'gsk_local_test_value_000')
+    ok(f'{name}: key field is masked', await page.get_attribute('#d-key', 'type') == 'password')
+    await page.click('#sheet [data-reveal]')
+    ok(f'{name}: show key toggle', await page.get_attribute('#d-key', 'type') == 'text')
+    await page.click('[data-save]'); await page.wait_for_selector('#sheet[open] #paste-input'); await page.wait_for_timeout(400)
+    ok(f'{name}: key tested against Groq models', calls['models'] >= 1)
+    ok(f'{name}: back in paste sheet with draft kept and AI on', await page.input_value('#paste-input') == 'draft text kept' and await page.get_attribute('#sheet [data-reader=ai]', 'aria-checked') == 'true')
+    ok(f'{name}: key saved only under evide:ai', 'gsk_local_test_value_000' in (await page.evaluate('localStorage.getItem("evide:ai")') or '') and 'gsk_' not in (await page.evaluate('localStorage.getItem("evide:v1")') or ''))
+    await page.click('#sheet [data-example]'); await page.click('#sheet [data-send]')
+    await page.wait_for_selector('#chat .bubble.typing', timeout=3000)
+    ok(f'{name}: typing indicator while Groq reads', True)
+    await page.wait_for_selector('#chat .bubble.result'); await page.wait_for_timeout(400)
+    chat_txt = await page.inner_text('#chat')
+    ok(f'{name}: Groq called with bearer key', calls['chat'] == 1 and calls['auth'] == 'Bearer gsk_local_test_value_000')
+    ok(f'{name}: AI result found 6 lines, 3 ready', 'Found 6 lines. 3 are ready to add.' in chat_txt, chat_txt[-400:])
+    ok(f'{name}: AI result shows sets and matched cast', 'mango tree' in chat_txt and 'Not in your cast yet: Jaison, Josemon' in chat_txt and 'Ravi' in chat_txt, chat_txt[-500:])
+    ok(f'{name}: invented time is dropped', 'Scene 64' in chat_txt and 'No time found' in chat_txt)
+    ok(f'{name}: skipped lines explained', 'Not a scene: lunch break' in chat_txt)
+    ok(f'{name}: result credits Groq', 'Read by Groq' in chat_txt)
+    await page.screenshot(path=f'{OUT}{name}-06b-ai.png')
+    await page.uncheck('#chat [data-pick="2"]'); await page.uncheck('#chat [data-pick="3"]')
+    await page.click('#sheet [data-add]'); await wait_closed(page); await page.wait_for_timeout(600)
+    card = await page.inner_text('.sc-card:has-text("Scene 61")')
+    ok(f'{name}: AI scene saved with set and tags', 'mango tree' in card and 'EXT / DAY' in card, card)
+    # Groq failure falls back to the built-in reader
+    mode['chat'] = 401
+    await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] #paste-input'); await page.wait_for_timeout(400)
+    await page.fill('#paste-input', 'Scene 70 — rain on the bridge 4 PM'); await page.click('#sheet [data-send]')
+    await page.wait_for_selector('#chat .bubble.result'); await page.wait_for_timeout(300)
+    chat_txt = await page.inner_text('#chat')
+    ok(f'{name}: rejected key explained and built-in reader used', 'rejected the API key' in chat_txt and 'Read by the built-in reader' in chat_txt and 'Scene 70, 4:00 PM' in chat_txt, chat_txt[-300:])
+    await page.click('#sheet [data-ai-settings]'); await page.wait_for_selector('#sheet[open] [data-remove]'); await page.wait_for_timeout(300)
+    await page.click('#sheet [data-remove]'); await page.wait_for_selector('#sheet[open] #paste-input'); await page.wait_for_timeout(300)
+    ok(f'{name}: remove key clears it and falls back to built-in', 'gsk_' not in (await page.evaluate('localStorage.getItem("evide:ai")') or '') and await page.get_attribute('#sheet [data-reader=rule]', 'aria-checked') == 'true')
+    await page.keyboard.press('Escape'); await wait_closed(page)
+    await page.unroute('https://api.groq.com/openai/v1/models'); await page.unroute('https://api.groq.com/openai/v1/chat/completions')
+    if wide: await page.click('#sidebar a[href="#/sheet"]')
+    else: await page.click('#tabbar a[href="#/sheet"]')
+    await page.wait_for_timeout(500)
+
     # more menu: demo, undo, clear, undo
     if wide: await page.click('#sidebar [data-action=more]')
     else: await page.click('#topbar [data-action=more]')
@@ -272,11 +345,11 @@ async def flow(browser, name, vp, mobile):
     await page.click('[data-m=demo]'); await page.wait_for_selector('#sheet[open] [data-confirm]'); await page.wait_for_timeout(300)
     await page.click('[data-confirm]'); await wait_closed(page); await page.wait_for_timeout(800)
     mt = await page.inner_text('#main'); cnt = await page.locator('#main .schedule > li').count()
-    ok(f'{name}: demo replaces sheet', 'Vishnu Menon' in mt and cnt == 8, f'{page.url} {cnt} {mt[:200]!r}')
+    ok(f'{name}: demo replaces sheet', 'Guru Somasundaram' in mt and 'Weekend Blockbusters' in mt and cnt == 14, f'{page.url} {cnt} {mt[:200]!r}')
     await page.screenshot(path=f'{OUT}{name}-12-demo.png')
     await page.click('.toast:has-text("Demo day loaded") .toast-act'); await page.wait_for_timeout(500)
     mt = await page.inner_text('#main'); cnt = await page.locator('#main .schedule > li').count()
-    ok(f'{name}: undo demo restores own sheet', cnt == 8 and 'Vishnu' not in mt and '6:45' in mt, f'{cnt} {mt[:200]!r}')
+    ok(f'{name}: undo demo restores own sheet', cnt == 9 and 'Guru' not in mt and '6:45' in mt, f'{cnt} {mt[:200]!r}')
     if wide: await page.click('#sidebar [data-action=more]')
     else: await page.click('#topbar [data-action=more]')
     await page.wait_for_selector('#sheet[open] .menu'); await page.wait_for_timeout(350)
@@ -335,7 +408,7 @@ async def main():
         ctx = await browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
         page = await ctx.new_page(); page.on('pageerror', lambda e: errors.append(f'reduced pageerror: {e}'))
         await page.goto(URL); await page.click('.callout [data-action=demo]'); await page.wait_for_timeout(500)
-        ok('reduced motion: sheet renders', await page.locator('#main .schedule > li').count() == 8)
+        ok('reduced motion: sheet renders', await page.locator('#main .schedule > li').count() == 14)
         await ctx.close()
         await browser.close()
     passed = sum(1 for r in results if r[0])
