@@ -2,7 +2,7 @@
 
 A small call sheet app for Malayalam film shoots. *Evide* means “where” in Malayalam: the sheet tells everyone on the shoot where to be and when.
 
-- **Live app:** https://karthiksreenivasanp.github.io/evide/ (no sign-in)
+- **Live app:** https://www.karthiksreenivasanp.social/evide/ (no sign-in; https://karthiksreenivasanp.github.io/evide/ redirects there)
 - **Design:** [Figma file](https://www.figma.com/design/Gdisv5pXUYCXuALdne6pac): color variables, Anek Malayalam text styles, components, phone and laptop screens
 
 ## What it does
@@ -37,6 +37,10 @@ python3 tests/e2e.py http://localhost:8080/   # browser walkthrough of every opt
 ```
 
 The unit tests cover time formatting (12 AM / 12 PM), sorting, validation, the schedule merge and per-artist filter, late-call warnings, the paste parser, share link encoding, Malayalam round trips through storage, and recovery from corrupt saved data. The browser test runs every feature at 390 px and 1440 px, and checks layout and horizontal overflow at 360, 430, 768, 1024, 1280 and 1920 px.
+
+## Deploy
+
+GitHub Pages serves the `gh-pages` branch. Pushing to `main` runs the unit tests in GitHub Actions and, if they pass, copies `main` to `gh-pages` (`.github/workflows/pages.yml`). To publish by hand: `npm run deploy`.
 
 ## Code layout
 

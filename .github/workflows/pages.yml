@@ -1,0 +1,30 @@
+name: Test and publish
+
+# GitHub Pages serves the gh-pages branch. Every push to main runs the unit
+# tests and, if they pass, copies main to gh-pages, which publishes the site.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests
+        run: npm test
+      - name: Publish main to gh-pages
+        run: git push --force origin HEAD:gh-pages
