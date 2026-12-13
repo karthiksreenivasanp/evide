@@ -646,7 +646,7 @@ export function rowsFromAi(result, text, cast = []) {
   const skipped = new Map();
   for (const s of Array.isArray(result?.skipped) ? result.skipped : []) {
     const i = Number(s?.line) - 1;
-    if (Number.isInteger(i) && lines[i] != null) skipped.set(i, trimmed(s.reason, 160));
+    if (Number.isInteger(i) && lines[i] != null) skipped.set(i, trimmed(s.reason, 160).replace(/[.\s]+$/, ''));
   }
   return lines.map((line, i) => {
     const rule = parseSceneLine(line);

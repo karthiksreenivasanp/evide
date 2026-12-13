@@ -209,6 +209,8 @@ test('a line with a scene number that the model skipped stays a scene', () => {
   assert.deepEqual([rows[0].source, rows[0].number, rows[0].time, rows[0].ok], ['rule', '64', '', false]);
   assert.deepEqual([rows[1].source, rows[1].ok], ['ai', false]);
   assert.match(rows[1].issues[0], /Not a scene: heading/);
+  const dotted = C.rowsFromAi({ scenes: [], skipped: [{ line: 1, reason: 'Shooting-day heading.' }] }, 'DAY 28', CAST);
+  assert.equal(dotted[0].issues[0], 'Not a scene: Shooting-day heading', 'no double full stop in the message');
 });
 
 test('lines the model left out fall back to the built-in reader', () => {

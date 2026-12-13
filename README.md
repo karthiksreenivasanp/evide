@@ -7,7 +7,7 @@ A small call sheet app for Malayalam film shoots. *Evide* means “where” in M
 
 | Launch | Call sheet | All call sheets | Speak a scene list | AI scene reader |
 |---|---|---|---|---|
-| ![Launch: the hand and എവിടെ written stroke by stroke](docs/screenshots/0-phone-launch.png) | ![Call sheet on a phone](docs/screenshots/1-phone-call-sheet.png) | ![Many call sheets, like notes](docs/screenshots/6-phone-call-sheets.png) | ![Voice input with smart order](docs/screenshots/7-phone-voice-plan.png) | ![AI scene reader](docs/screenshots/4-phone-ai-reader.png) |
+| ![Launch: the hand and എവിടെ written stroke by stroke](docs/screenshots/0-phone-launch.png) | ![Call sheet on a phone](docs/screenshots/1-phone-call-sheet.png) | ![Many call sheets, like notes](docs/screenshots/6-phone-call-sheets.png) | ![Speaking a scene in English, then one in Malayalam](docs/screenshots/7-phone-voice.png) | ![AI scene reader](docs/screenshots/4-phone-ai-reader.png) |
 
 ![Laptop: editor with the live call sheet](docs/screenshots/5-laptop-editor-live-sheet.png)
 
