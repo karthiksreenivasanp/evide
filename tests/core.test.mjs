@@ -32,7 +32,7 @@ test('blank required fields and bad times are rejected', () => {
   assert.ok(c.name && c.character && c.callTime);
   const d = C.validateDay({ date: '2026-02-30', location: '', generalCall: '' });
   assert.ok(d.date && d.location && d.generalCall);
-  assert.equal(C.validateDay({ date: '2026-12-15', location: 'Ollur', generalCall: '06:00', wrapTime: '05:00' }).wrapTime, 'Wrap must be after the general call.');
+  assert.equal(C.validateDay({ date: '2026-12-15', location: 'Ollur', generalCall: '06:00', wrapTime: '05:00' }).wrapTime, 'Wrap / end must be after the general call.');
 });
 
 test('schedule merges crew call, artist calls, scenes and wrap in time order', () => {
@@ -165,9 +165,13 @@ Sc 61 — Jaison and Josemon test his strength on the mango tree. EXT, day. 7:15
 Scene 64 - Saajan and Jaison at the police station, after lunch`;
 
 test('AI request numbers each line, lists the cast and asks for strict JSON', () => {
-  const body = C.buildAiRequest(LIST, CAST, 'openai/gpt-oss-20b');
-  assert.equal(body.model, 'openai/gpt-oss-20b');
+  const body = C.buildAiRequest(LIST, CAST);
+  assert.equal(body.model, 'sarvam-105b');
   assert.equal(body.temperature, 0);
+  assert.equal(body.reasoning_effort, null);
+  assert.equal(body.max_tokens, 4096);
+  assert.match(body.messages[0].content, /is always a scene/);
+  assert.match(body.messages[0].content, /"DAY 28" is not a scene number/);
   assert.equal(body.response_format.type, 'json_schema');
   assert.equal(body.response_format.json_schema.strict, true);
   const user = body.messages[1].content;
@@ -192,12 +196,19 @@ test('AI rows keep only times written on the line and copied wording', () => {
   assert.deepEqual([rows[1].number, rows[1].time, rows[1].setting, rows[1].storyTime, rows[1].location], ['61', '07:15', 'EXT', 'DAY', 'mango tree']);
   assert.deepEqual(rows[1].castIds, ['j', 'o']);
   assert.equal(rows[2].time, '10:30');
-  assert.equal(rows[2].description, 'ഷിബു ചായക്കടയിൽ നിന്ന് ഇറങ്ങുന്നു. പകൽ', 'a translated description is replaced by the words on the line');
+  assert.equal(rows[2].description, 'ഷിബു ചായക്കടയിൽ നിന്ന് ഇറങ്ങുന്നു.', 'a translated description is replaced by the words on the line');
   assert.deepEqual(rows[2].castIds, ['s']);
   assert.equal(rows[3].time, '', 'a time the model made up is dropped');
   assert.equal(rows[3].ok, false);
   assert.deepEqual(rows[3].issues, ['No time found']);
   assert.deepEqual(rows[3].unknownCast, ['Saajan']);
+});
+
+test('a line with a scene number that the model skipped stays a scene', () => {
+  const rows = C.rowsFromAi({ scenes: [], skipped: [{ line: 1, reason: 'no clock time' }, { line: 2, reason: 'heading' }] }, 'Scene 64 - police station, after lunch\nDAY 28', CAST);
+  assert.deepEqual([rows[0].source, rows[0].number, rows[0].time, rows[0].ok], ['rule', '64', '', false]);
+  assert.deepEqual([rows[1].source, rows[1].ok], ['ai', false]);
+  assert.match(rows[1].issues[0], /Not a scene: heading/);
 });
 
 test('lines the model left out fall back to the built-in reader', () => {
@@ -214,19 +225,69 @@ test('cast matching handles Malayalam suffixes and English spellings', () => {
 const fakeFetch = (status, payload) => async () => ({ ok: status >= 200 && status < 300, status, json: async () => payload });
 
 test('AI request returns checked rows from the model reply', async () => {
-  const reply = { model: 'openai/gpt-oss-120b', choices: [{ message: { content: JSON.stringify({ scenes: [{ line: 1, number: '7', time: '18:00', description: 'kitchen', setting: 'INT', story_time: null, location: null, characters: [] }], skipped: [] }) } }] };
+  const reply = { model: 'sarvam-105b', choices: [{ message: { content: JSON.stringify({ scenes: [{ line: 1, number: '7', time: '18:00', description: 'kitchen', setting: 'INT', story_time: null, location: null, characters: [] }], skipped: [] }) } }] };
   let sent;
-  const res = await C.requestAiScenes({ text: 'Scene 7 — kitchen 6 PM', key: 'gsk_test', fetchImpl: async (url, init) => { sent = { url, init }; return fakeFetch(200, reply)(); } });
-  assert.equal(sent.url, 'https://api.groq.com/openai/v1/chat/completions');
-  assert.equal(sent.init.headers.Authorization, 'Bearer gsk_test');
-  assert.equal(res.model, 'openai/gpt-oss-120b');
+  const res = await C.requestAiScenes({ text: 'Scene 7 — kitchen 6 PM', key: 'test-key', fetchImpl: async (url, init) => { sent = { url, init }; return fakeFetch(200, reply)(); } });
+  assert.equal(sent.url, 'https://api.sarvam.ai/v1/chat/completions');
+  assert.equal(sent.init.headers['api-subscription-key'], 'test-key');
+  assert.equal(sent.init.headers.Authorization, undefined);
+  assert.equal(res.model, 'sarvam-105b');
   assert.deepEqual([res.rows[0].number, res.rows[0].time, res.rows[0].setting], ['7', '18:00', 'INT']);
 });
 
+test('a reply wrapped in a code fence is still read', async () => {
+  const content = '```json\n' + JSON.stringify({ scenes: [{ line: 1, number: '7', time: '18:00', description: 'kitchen', setting: null, story_time: null, location: null, characters: [] }], skipped: [] }) + '\n```';
+  const res = await C.requestAiScenes({ text: 'Scene 7 — kitchen 6 PM', key: 'k', fetchImpl: fakeFetch(200, { choices: [{ message: { content } }] }) });
+  assert.equal(res.rows[0].number, '7');
+});
+
 test('AI errors turn into plain messages', async () => {
-  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'bad', fetchImpl: fakeFetch(401, { error: { message: 'Invalid API Key' } }) }), e => /isn’t set up correctly/.test(C.aiErrorMessage(e)));
+  await assert.rejects(C.requestAiScenes({ text: 'x', key: 'bad', fetchImpl: fakeFetch(403, { error: { message: 'Invalid API key' } }) }), e => /isn’t set up correctly/.test(C.aiErrorMessage(e)));
   await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: fakeFetch(429, {}) }), e => /AI is busy/.test(C.aiErrorMessage(e)));
   await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: fakeFetch(200, { choices: [{ message: { content: 'not json' } }] }) }), e => /couldn’t read/.test(C.aiErrorMessage(e)));
   await assert.rejects(C.requestAiScenes({ text: 'x', key: 'k', fetchImpl: async () => { throw new TypeError('Failed to fetch'); } }), e => /Couldn’t reach the AI service/.test(C.aiErrorMessage(e)));
-  assert.deepEqual(await C.checkAiKey({ key: 'k', fetchImpl: fakeFetch(200, { data: [{ id: 'openai/gpt-oss-120b' }] }) }), ['openai/gpt-oss-120b']);
 });
+
+test('speech goes to Sarvam with language detection and the sheet names as key terms', async () => {
+  let sent;
+  const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' });
+  const res = await C.transcribeAudio({ blob, key: 'test-key', keyterms: ['Tovino Thomas', 'Jaison'], fetchImpl: async (url, init) => { sent = { url, init }; return fakeFetch(200, { transcript: 'സീൻ 31, രാവിലെ 11:30', language_code: 'ml-IN', language_probability: 0.98 })(); } });
+  assert.equal(sent.url, 'https://api.sarvam.ai/speech-to-text');
+  assert.equal(sent.init.headers['api-subscription-key'], 'test-key');
+  assert.equal(sent.init.headers['Content-Type'], undefined, 'the browser sets the multipart boundary');
+  const fd = sent.init.body;
+  assert.equal(fd.get('model'), 'saaras:v4');
+  assert.equal(fd.get('language_code'), 'unknown');
+  assert.equal(fd.get('mode'), 'transcribe');
+  assert.deepEqual(JSON.parse(fd.get('keyterms')), ['Tovino Thomas', 'Jaison']);
+  assert.equal(fd.get('file').size, 3);
+  assert.deepEqual(res, { text: 'സീൻ 31, രാവിലെ 11:30', language: 'ml-IN', probability: 0.98 });
+  assert.equal(C.languageName(res.language), 'Malayalam');
+  await assert.rejects(C.transcribeAudio({ blob, key: 'k', fetchImpl: fakeFetch(429, {}) }), e => /AI is busy/.test(C.aiErrorMessage(e)));
+});
+
+test('key terms come from the cast, characters and sets on the sheet', () => {
+  const st = { day: { location: 'Kurukkanmoola' }, cast: CAST, scenes: [{ location: 'Tea shop' }, { location: 'Kurukkanmoola' }] };
+  assert.deepEqual(C.speechKeyterms(st), ['Tovino Thomas', 'ജെയ്സൺ', 'Jaison', 'Vasisht Umesh', 'ജോസ്മോൻ', 'Josemon', 'Guru Somasundaram', 'ഷിബു', 'Shibu', 'Tea shop', 'Kurukkanmoola']);
+  const demo = C.speechKeyterms(C.demoState());
+  assert.ok(demo.length <= 50 && demo.every(t => !/[,;]/.test(t)), 'no commas or semicolons inside a term');
+  assert.ok(demo.includes('Byrakuppa') && demo.includes('Tailor shop set'));
+});
+
+test('times said in Malayalam pick morning or evening from the word before them', () => {
+  const t = s => C.findTimeInText(s)?.value || null;
+  assert.equal(t('സീൻ 31, രാവിലെ 11:30.'), '11:30');
+  assert.equal(t('വൈകുന്നേരം 6.30'), '18:30');
+  assert.equal(t('ഉച്ചയ്ക്ക് 2 മണിക്ക്'), '14:00');
+  assert.equal(t('രാത്രി 9 മണി'), '21:00');
+  assert.equal(t('രാത്രി 8:00 കാർണിവൽ'), '20:00');
+  assert.equal(t('evening 6:30'), '18:30');
+  assert.equal(t('2 മണിക്കൂർ'), null, 'hours of duration are not a clock time');
+  const ml = C.parseSceneLine('സീൻ 31, രാവിലെ 11:30. ഷിബു ചായക്കടയിൽ ചായ അടിക്കുന്നു.');
+  assert.deepEqual([ml.number, ml.time, ml.description], ['31', '11:30', 'ഷിബു ചായക്കടയിൽ ചായ അടിക്കുന്നു.'], 'the period word goes with the time');
+  assert.equal(C.parseSceneLine('സീൻ 9 — ഉത്സവപ്പറമ്പ്, രാത്രി 8:00').storyTime, 'NIGHT');
+  assert.equal(C.parseSceneLine('സീൻ 31 — ഷിബു ചായക്കടയിൽ, വൈകിട്ട് 5.15').time, '17:15');
+  const en = C.parseSceneLine(C.normalizeSpoken('Scene 23. Exterior day, 9:30 a.m. Jaison runs along the river.'));
+  assert.deepEqual([en.number, en.time, en.setting, en.storyTime, en.description], ['23', '09:30', 'EXT', 'DAY', 'Jaison runs along the river.'], 'what Sarvam writes for spoken English');
+});
+

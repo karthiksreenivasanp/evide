@@ -35,8 +35,9 @@ let lib = loaded.lib;
 let state = C.activeSheet(lib)?.state || C.emptyState();
 let ui = (() => { try { return { view: 'list', ...JSON.parse(store.getItem(UI_KEY) || '{}') }; } catch { return { view: 'list' }; } })();
 // The AI key never reaches the browser: requests go to a small server that holds it (see worker/).
-const aiEndpoint = () => String(CONFIG.aiEndpoint || '').replace(/\/+$/, '');
-const aiReady = () => !!aiEndpoint();
+const aiBase = () => String(CONFIG.aiBase || '').trim().replace(/\/+$/, '') || C.SARVAM_BASE;
+const aiKey = () => String(CONFIG.aiKey || '').trim();
+const aiReady = () => !!(aiKey() || String(CONFIG.aiBase || '').trim());
 try { store.removeItem('evide:ai'); } catch { /* older builds kept a key here; remove it */ }
 let route = { name: 'day' };
 let personId = null;
@@ -46,11 +47,12 @@ let lastSaved = null;
 let saveFailed = false;
 let tabChanged = false;
 
+// The finished call sheet comes first: it is the tab people open on set, so it sits at the bottom left.
 const NAV = [
+  { id: 'sheet', label: 'Call sheet', short: 'Sheet', ml: 'കോൾ ഷീറ്റ്', icon: 'scroll-text' },
   { id: 'day', label: 'Day', ml: 'ദിവസം', icon: 'calendar' },
   { id: 'scenes', label: 'Scenes', ml: 'സീനുകൾ', icon: 'clapperboard', count: () => state.scenes.length },
-  { id: 'cast', label: 'Cast', ml: 'അഭിനേതാക്കൾ', icon: 'users-round', count: () => state.cast.length },
-  { id: 'sheet', label: 'Call sheet', short: 'Sheet', ml: 'കോൾ ഷീറ്റ്', icon: 'scroll-text' }
+  { id: 'cast', label: 'Cast', ml: 'അഭിനേതാക്കൾ', icon: 'users-round', count: () => state.cast.length }
 ];
 const ROUTE_NAMES = [...NAV.map(n => n.id), 'sheets'];
 
@@ -379,7 +381,7 @@ const DAY_GROUPS = [
   { id: 'calls', title: 'Calls', fields: [
     { key: 'generalCall', label: 'General call', icon: 'clock-3', type: 'time', required: true, hint: 'When the crew reports.' },
     { key: 'shootingCall', label: 'Shooting call', icon: 'camera', type: 'time', hint: 'When the first shot is expected.' },
-    { key: 'wrapTime', label: 'Expected wrap', icon: 'flag-triangle-right', type: 'time', hint: 'Optional pack-up time.' }
+    { key: 'wrapTime', label: 'Wrap / end', icon: 'flag-triangle-right', type: 'time', hint: 'When shooting ends for the day (pack-up). Optional.' }
   ] },
   { id: 'where', title: 'Location and safety', fields: [
     { key: 'location', label: 'Base location', icon: 'map-pin', type: 'text', placeholder: 'Ollur, Thrissur', hint: 'Where the unit reports.', required: true, max: 160 },
@@ -732,7 +734,7 @@ function heroHTML(st, { mode }) {
       <div class="ww"><p class="ww-label">When</p><p class="ww-time">${call ? `${call.time}<small>${call.period}</small>` : missing('Set call time', 'generalCall')}</p><p class="ww-sub">General crew call</p></div>
     </div>
     <ul class="hero-stats" aria-label="Day summary">
-      ${d.wrapTime ? `<li>${icon('flag-triangle-right', 15)}Wrap ${t12(d.wrapTime)}</li>` : ''}
+      ${d.wrapTime ? `<li>${icon('flag-triangle-right', 15)}Wrap / end ${t12(d.wrapTime)}</li>` : ''}
       <li>${icon('clapperboard', 15)}${plural(st.scenes.length, 'scene', 'scenes')}</li>
       <li>${icon('users-round', 15)}${plural(st.cast.length, 'artist', 'artists')}</li>
     </ul>
@@ -749,7 +751,7 @@ function eventHTML(ev, st, { interactive }) {
   const tp = C.splitTime12(ev.time);
   let kind = '', title = '', meta = '', extra = '', action = '';
   if (ev.kind === 'crew') { kind = 'Crew call'; title = 'Unit reports'; meta = st.day.location ? `${icon('map-pin', 15)}<span>${esc(st.day.location)}</span>` : ''; }
-  if (ev.kind === 'wrap') { kind = 'Pack-up'; title = 'Expected wrap'; meta = '<span>End of shooting day</span>'; }
+  if (ev.kind === 'wrap') { kind = 'Wrap / end'; title = 'Shooting ends for the day'; meta = '<span>Pack-up</span>'; }
   if (ev.kind === 'shoot') { kind = 'Shooting call'; title = 'First shot'; const first = C.sortScenes(st.scenes).find(x => x.time >= ev.time); meta = first ? `<span>Scene ${esc(first.number)}${first.location ? `, ${esc(first.location)}` : ''}</span>` : '<span>Camera ready</span>'; }
   if (ev.kind === 'cast') {
     const c = ev.cast;
@@ -793,7 +795,7 @@ function gridHTML(events, st, { interactive }) {
   const label = it => {
     const ev = it.ev;
     if (ev.kind === 'crew') return 'Crew call';
-    if (ev.kind === 'wrap') return 'Wrap';
+    if (ev.kind === 'wrap') return 'Wrap / end';
     if (ev.kind === 'shoot') return 'Shooting call';
     if (ev.kind === 'cast') return `${esc(ev.cast.name)} <span class="ge-sub">${esc(charShort(ev.cast))}</span>`;
     return `Sc ${esc(ev.scene.number)} <span class="ge-sub">${esc(ev.scene.description)}</span>`;
@@ -1219,11 +1221,18 @@ Lunch break 1:30 PM
 Scene 64 - Saajan and Jaison at the police station, after lunch`;
 
 const pasteSub = () => aiReady()
-  ? 'AI reads scene numbers, times, sets and characters. Nothing is added until you confirm.'
+  ? 'AI reads scene numbers, times, sets and characters in Malayalam or English. Nothing is added until you confirm.'
   : 'Evide reads scene numbers and times. Nothing is added until you confirm.';
 
 const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
-const VOICE_LANGS = [{ id: 'en-IN', label: 'English' }, { id: 'ml-IN', label: 'മലയാളം' }];
+// Spoken scenes go to Sarvam in short pieces, one per pause; Sarvam works out the language of each piece.
+const VOICE_PAUSE_MS = 900;
+const VOICE_MAX_MS = 25000;
+const canRecord = () => typeof window !== 'undefined' && typeof window.MediaRecorder === 'function'
+  && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && !!(window.AudioContext || window.webkitAudioContext);
+const recordType = () => ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+  .find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } }) || '';
+const audioExt = t => (/mp4|m4a|aac/.test(t) ? 'm4a' : /ogg/.test(t) ? 'ogg' : /wav/.test(t) ? 'wav' : 'webm');
 
 const skippedRow = r => r.source === 'ai' && /^Not a scene/.test((r.issues || [])[0] || '');
 const needsTime = r => !r.ok && !skippedRow(r) && !r.time && r.number && r.description;
@@ -1271,6 +1280,7 @@ function openPaste({ draft = '' } = {}) {
   let rec = null;
   let listening = false;
   let wantVoice = false;
+  let closeVoice = () => {};
   const header = `<header class="sh-head chat-head">
       <button type="button" class="icon-btn icon-btn-on-dark" data-close aria-label="Close">${icon('x', 22)}</button>
       <span class="chat-avatar" aria-hidden="true">${icon(aiReady() ? 'sparkles' : 'clipboard-paste', 20)}</span>
@@ -1278,20 +1288,17 @@ function openPaste({ draft = '' } = {}) {
     </header>`;
   openSheet({
     cls: 'sheet-chat', header,
-    onClose: () => { if (ctrl) ctrl.abort(); wantVoice = false; if (rec) try { rec.abort(); } catch { /* ignore */ } },
+    onClose: () => { if (ctrl) ctrl.abort(); wantVoice = false; if (rec) try { rec.abort(); } catch { /* ignore */ } closeVoice(); },
     body: `<div class="chat" id="chat" aria-live="polite">
         <p class="chat-day"><span>Today</span></p>
         <div class="bubble in"><p>Paste your one-line order, one scene per line, in Malayalam, English or Manglish. Times can sit anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
-          <p>Or tap ${icon('mic', 15, 'inline-ic')} and say each scene, for example <em>“Scene 23, exterior day, 9:30 AM, Jaison runs along the river”</em>. Pause between scenes.</p>
+          <p>Or tap ${icon('mic', 15, 'inline-ic')} and say each scene${aiReady() ? ' in Malayalam or English. Evide works out which one you spoke' : ''}, for example <em>“Scene 23, exterior day, 9:30 AM, Jaison runs along the river”</em>. Pause between scenes.</p>
           <button type="button" class="link-btn" data-example>${icon('clipboard-paste', 16)}<span>Use an example list</span></button></div>
       </div>`,
     footer: `<div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
       <div class="voice-bar" data-voice-bar hidden>
         <span class="voice-dot" aria-hidden="true"></span>
         <span class="voice-text"><strong data-voice-state>Listening</strong><span class="voice-live" data-voice-live></span></span>
-        <div class="voice-langs" role="radiogroup" aria-label="Language you are speaking">
-          ${VOICE_LANGS.map(l => `<button type="button" role="radio" class="voice-lang" data-lang="${l.id}" ${l.id === 'ml-IN' ? 'lang="ml"' : ''}>${l.label}</button>`).join('')}
-        </div>
       </div>
       <div class="composer">
         <button type="button" class="mic" data-mic aria-label="Speak the scene list" aria-pressed="false">${icon('mic', 20)}</button>
@@ -1372,7 +1379,13 @@ function openPaste({ draft = '' } = {}) {
         $$('.res.is-proposed', resEl).forEach((el, k) => !reduceMotion() && el.animate([{ background: 'var(--brand-100)' }, { background: 'transparent' }], { duration: 1200, delay: k * 60 }));
       };
       const send = async () => {
-        if (listening) stopVoice();
+        if (listening || voicePending) {
+          sendBtn.disabled = true;
+          await stopVoice();
+          await voiceQueue;
+          if (!sh.isConnected) return;
+          sendBtn.disabled = false;
+        }
         const text = ta.value.trim();
         if (!text || sendBtn.disabled) { ta.focus(); return; }
         $$('.bubble.result, .bubble.out, .bubble.notice, .bubble.typing', chat).forEach(b => b.remove());
@@ -1391,7 +1404,7 @@ function openPaste({ draft = '' } = {}) {
         const timer = setTimeout(() => ctrl.abort(), 30000);
         const t0 = performance.now();
         try {
-          const res = await C.requestAiScenes({ text, cast: state.cast, endpoint: aiEndpoint(), signal: ctrl.signal });
+          const res = await C.requestAiScenes({ text, cast: state.cast, key: aiKey(), base: aiBase(), signal: ctrl.signal });
           if (!sh.isConnected) return;
           typing.remove();
           showResults(res.rows, { text: `Read by AI in ${((performance.now() - t0) / 1000).toFixed(1)} s. Times are used only when written in the line.`, ai: true });
@@ -1407,16 +1420,28 @@ function openPaste({ draft = '' } = {}) {
       };
 
       /* ---- voice ---- */
-      const lang = () => (VOICE_LANGS.some(l => l.id === ui.voiceLang) ? ui.voiceLang : 'en-IN');
-      const paintLangs = () => $$('.voice-lang', vbar).forEach(b => { const on = b.dataset.lang === lang(); b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on); });
+      let voice = null;
+      let voiceQueue = Promise.resolve();
+      let voicePending = 0;
+      let voiceCtrl = null;
+      const setVoice = (stateText, live) => {
+        $('[data-voice-state]', vbar).textContent = stateText;
+        if (live != null) $('[data-voice-live]', vbar).textContent = live;
+      };
+      const settleBar = () => {
+        if (listening) return;
+        if (voicePending) { vbar.hidden = false; vbar.classList.add('is-busy'); setVoice('Reading what you said…'); return; }
+        vbar.hidden = true; vbar.classList.remove('is-busy');
+        if (ta.value.trim()) sendBtn.classList.add('is-ready');
+      };
       const setListening = on => {
         listening = on;
         micBtn.classList.toggle('is-on', on);
         micBtn.setAttribute('aria-pressed', on);
         micBtn.setAttribute('aria-label', on ? 'Stop listening' : 'Speak the scene list');
         micBtn.innerHTML = icon(on ? 'square' : 'mic', on ? 16 : 20);
-        vbar.hidden = !on;
-        if (on) { paintLangs(); $('[data-voice-state]', vbar).textContent = 'Listening'; $('[data-voice-live]', vbar).textContent = ''; }
+        if (on) { vbar.hidden = false; vbar.classList.remove('is-busy'); vbar.removeAttribute('data-heard'); setVoice('Listening', ''); }
+        else settleBar();
       };
       const addSpoken = said => {
         const line = C.normalizeSpoken(said);
@@ -1425,11 +1450,118 @@ function openPaste({ draft = '' } = {}) {
         grow();
         ta.scrollTop = ta.scrollHeight;
       };
-      const startVoice = () => {
+
+      // Sarvam: one short recording per pause, read in order, language detected for each.
+      const transcribe = blob => {
+        voicePending++;
+        settleBar();
+        if (!voiceCtrl) voiceCtrl = new AbortController();
+        const signal = voiceCtrl.signal;
+        voiceQueue = voiceQueue.then(async () => {
+          if (!sh.isConnected || signal.aborted) return;
+          try {
+            const res = await C.transcribeAudio({ blob, key: aiKey(), base: aiBase(), keyterms: C.speechKeyterms(state), signal, filename: `speech.${audioExt(blob.type)}` });
+            if (!sh.isConnected) return;
+            if (res.text) {
+              addSpoken(res.text);
+              const lang = C.languageName(res.language);
+              vbar.dataset.heard = res.language || '';
+              setVoice(listening ? 'Listening' : 'Reading what you said…', lang ? `Heard ${lang}: ${res.text}` : res.text);
+            }
+          } catch (err) {
+            if (!sh.isConnected || (err && err.name === 'AbortError')) return;
+            if (listening && (!err.status || err.status === 401 || err.status === 403)) stopVoice({ keep: false });
+            chatNotice(`${C.aiErrorMessage(err)} What you said there wasn’t added; say it again or type it.`);
+          } finally {
+            voicePending--;
+            if (sh.isConnected) settleBar();
+          }
+        });
+      };
+      const startRecorder = async () => {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        let ctx;
+        try { ctx = new AC(); } catch { ctx = null; } // made inside the tap so phones let it run
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+        } catch (e) {
+          try { ctx && ctx.close(); } catch { /* ignore */ }
+          chatNotice(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')
+            ? 'The microphone is blocked. Allow it for this site in the browser settings, then tap the mic again.'
+            : 'Couldn’t open the microphone. Check that one is connected, then tap the mic again.');
+          return;
+        }
+        if (!sh.isConnected || !ctx) { stream.getTracks().forEach(t => t.stop()); try { ctx && ctx.close(); } catch { /* ignore */ } return; }
+        try { await ctx.resume(); } catch { /* ignore */ }
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 2048;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const buf = new Float32Array(analyser.fftSize);
+        const type = recordType();
+        const v = { stream, ctx, timer: 0, seg: null, floor: 0.004, done: null };
+        voice = v;
+        voiceCtrl = new AbortController();
+        const begin = () => {
+          let mr;
+          try { mr = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream); } catch { mr = new MediaRecorder(stream); }
+          const seg = { mr, chunks: [], heard: false, start: performance.now(), lastLoud: 0, keep: false, ended: null };
+          seg.ended = new Promise(res => {
+            mr.ondataavailable = e => { if (e.data && e.data.size) seg.chunks.push(e.data); };
+            mr.onstop = () => {
+              if (seg.keep && seg.heard && seg.chunks.length) {
+                const blob = new Blob(seg.chunks, { type: String(mr.mimeType || type || 'audio/webm').split(';')[0] });
+                if (blob.size > 1000) transcribe(blob);
+              }
+              res();
+            };
+          });
+          mr.start();
+          v.seg = seg;
+        };
+        const cut = keep => {
+          const seg = v.seg;
+          if (!seg || seg.mr.state === 'inactive') return Promise.resolve();
+          seg.keep = keep;
+          try { seg.mr.stop(); } catch { /* ignore */ }
+          return seg.ended;
+        };
+        v.cut = cut;
+        begin();
+        v.timer = setInterval(() => {
+          analyser.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+          const rms = Math.sqrt(sum / buf.length);
+          const loud = rms > Math.max(0.012, v.floor * 3);
+          if (!loud) v.floor = v.floor * 0.95 + rms * 0.05;
+          vbar.style.setProperty('--lvl', Math.min(1, rms * 14).toFixed(2));
+          const seg = v.seg;
+          if (!seg) return;
+          const now = performance.now();
+          if (loud) { seg.heard = true; seg.lastLoud = now; }
+          const len = now - seg.start;
+          if ((seg.heard && now - seg.lastLoud > VOICE_PAUSE_MS && len > 700) || len > VOICE_MAX_MS) { cut(true); begin(); }
+        }, 50);
+        setListening(true);
+      };
+      const stopRecorder = async ({ keep = true } = {}) => {
+        const v = voice;
+        voice = null;
+        if (!v) return;
+        clearInterval(v.timer);
+        await v.cut(keep);
+        v.stream.getTracks().forEach(t => t.stop());
+        try { v.ctx.close(); } catch { /* ignore */ }
+      };
+      closeVoice = () => { if (voiceCtrl) voiceCtrl.abort(); stopRecorder({ keep: false }); };
+
+      // Without the AI service: the browser's own voice typing, in Indian English.
+      const startBrowserVoice = () => {
         if (!SpeechRec) { chatNotice('Voice typing isn’t available in this browser. Use the microphone on your phone’s keyboard instead.'); return; }
         wantVoice = true;
         rec = new SpeechRec();
-        rec.lang = lang();
+        rec.lang = 'en-IN';
         rec.continuous = true;
         rec.interimResults = true;
         rec.onresult = e => {
@@ -1443,20 +1575,22 @@ function openPaste({ draft = '' } = {}) {
         rec.onerror = e => {
           if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { wantVoice = false; chatNotice('The microphone is blocked. Allow it for this site in the browser settings, then tap the mic again.'); }
           else if (e.error === 'network') { wantVoice = false; chatNotice('Voice typing needs an internet connection.'); }
-          else if (e.error === 'language-not-supported') { wantVoice = false; chatNotice('This browser can’t listen in that language. Switch to English.'); }
+          else if (e.error === 'language-not-supported') { wantVoice = false; chatNotice('This browser can’t do voice typing here. Use the microphone on your phone’s keyboard instead.'); }
         };
         // Browsers stop after a pause; keep listening until the person taps stop.
         rec.onend = () => { if (wantVoice && sh.isConnected) { try { rec.start(); return; } catch { /* fall through */ } } setListening(false); };
         try { rec.start(); setListening(true); } catch { setListening(false); }
       };
-      const stopVoice = () => { wantVoice = false; if (rec) try { rec.stop(); } catch { /* ignore */ } setListening(false); if (ta.value.trim()) sendBtn.classList.add('is-ready'); };
+      const startVoice = () => (aiReady() && canRecord() ? startRecorder() : startBrowserVoice());
+      const stopVoice = async ({ keep = true } = {}) => {
+        wantVoice = false;
+        if (rec) try { rec.stop(); } catch { /* ignore */ }
+        const stopping = stopRecorder({ keep });
+        setListening(false);
+        await stopping;
+        settleBar();
+      };
       micBtn.addEventListener('click', () => (listening ? stopVoice() : startVoice()));
-      vbar.addEventListener('click', e => {
-        const b = e.target.closest('[data-lang]');
-        if (!b || b.dataset.lang === lang()) return;
-        ui.voiceLang = b.dataset.lang; saveUi(); paintLangs();
-        if (listening) { wantVoice = false; try { rec.stop(); } catch { /* ignore */ } setTimeout(startVoice, 250); }
-      });
 
       sendBtn.addEventListener('click', () => { sendBtn.classList.remove('is-ready'); send(); });
       ta.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); send(); } });
@@ -1554,7 +1688,7 @@ function printDoc(st) {
   const scenes = C.sortScenes(st.scenes);
   const totalPages = scenes.reduce((n, x) => n + C.pagesToNumber(x.pages), 0);
   const people = [['Director', d.director], ['Producer', d.producer], ['1st AD', d.firstAd], ['Production contact', d.contact]].filter(x => x[1]);
-  const facts = [['Shooting call', tval(d.shootingCall)], ['Expected wrap', tval(d.wrapTime)], ['Sunrise', tval(d.sunrise)], ['Sunset', tval(d.sunset)], ['Weather', val(d.weather)]];
+  const facts = [['Shooting call', tval(d.shootingCall)], ['Wrap / end', tval(d.wrapTime)], ['Sunrise', tval(d.sunrise)], ['Sunset', tval(d.sunset)], ['Weather', val(d.weather)]];
   const dayLine = d.dayNumber ? `Day ${esc(d.dayNumber)}${d.totalDays ? ` <span>of ${esc(d.totalDays)}</span>` : ''}` : 'Shoot day';
   const sceneNotes = scenes.filter(x => x.notes);
   const castRows = st.cast.map(c => {

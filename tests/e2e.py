@@ -11,6 +11,8 @@ import os
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'screenshots') + os.sep
 os.makedirs(OUT, exist_ok=True)
 CHROME = os.environ.get('CHROME_PATH')
+VOICE_WAV = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'voice-en-ml.wav')
+SEG_OUT = os.environ.get('EVIDE_SEG_OUT', '')  # e.g. /tmp/seg{i}.webm: keeps the first two recorded pieces, for a check against the real service
 results = []
 errors = []
 
@@ -81,7 +83,7 @@ async def add_scene(page, wide, number, time, desc, more=None):
 async def flow(browser, name, vp, mobile):
     wide = vp['width'] >= 960
     ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
-    await ctx.grant_permissions(['clipboard-read', 'clipboard-write'], origin=URL.rstrip('/'))
+    await ctx.grant_permissions(['clipboard-read', 'clipboard-write', 'microphone'], origin=URL.rstrip('/'))
     page = await ctx.new_page()
     # The 503 from the deliberately failing AI mock is expected; anything else is a failure.
     page.on('console', lambda m: errors.append(f'{name} console.{m.type}: {m.text}') if m.type in ('error', 'warning') and 'status of 503' not in m.text else None)
@@ -90,15 +92,26 @@ async def flow(browser, name, vp, mobile):
     await page.add_init_script(FAKE_SPEECH)
     await page.goto(URL)
     ok(f'{name}: launch animation covers the app first', await page.is_visible('#intro'))
-    ok(f'{name}: launch shows the cut-out hand and the എവിടെ wordmark', await page.locator('#intro .intro-logo[src$="hand-440.webp"]').count() == 1 and await page.locator('#intro .iw-ink').count() == 5)
+    ok(f'{name}: launch shows the cut-out hand and the എവിടെ wordmark', await page.locator('#intro .intro-logo').count() == 1 and 'hand-poster.webp' in await page.evaluate('getComputedStyle(document.querySelector("#intro .intro-logo")).backgroundImage') and await page.locator('#intro .iw-ink').count() == 5)
     intro_txt = await page.inner_text('#intro')
     ok(f'{name}: launch shows no production text', 'Minnal' not in intro_txt and 'മിന്നൽ' not in intro_txt and intro_txt.strip() == '', intro_txt[:60])
     await page.wait_for_timeout(500)
     dash = await page.evaluate('[...document.querySelectorAll("#intro .iw-ink")].map(p => parseFloat(getComputedStyle(p).strokeDashoffset) / p.getTotalLength())')
     ok(f'{name}: wordmark is drawn stroke by stroke', dash and dash[0] < 1 and dash[-1] > 0 and dash[0] < dash[-1], str([round(d, 2) for d in dash]))
+    await page.wait_for_timeout(700)
+    beck = await page.evaluate('(() => { const el = document.querySelector("#intro .intro-logo"); const cs = getComputedStyle(el); return [el.classList.contains("has-frames"), cs.backgroundImage, cs.backgroundSize, cs.backgroundPositionX]; })()')
+    ok(f'{name}: the hand beckons frame by frame from the cut-out frames', beck[0] and 'hand-beckon.webp' in beck[1] and beck[2].startswith('3000%') and beck[3] not in ('0%', '0px'), str(beck))
+    x = float(beck[3].rstrip('%')) if beck[3].endswith('%') else -1
+    ok(f'{name}: beckon steps on whole frames', x >= 0 and abs(round(x * 29 / 100) - x * 29 / 100) < 0.02, beck[3])
     ok(f'{name}: stylesheet parses to the end (print rules at top level)', await page.evaluate('[...document.styleSheets[0].cssRules].some(r => r.media && r.media.mediaText === "print")'))
-    await page.wait_for_selector('#intro', state='detached', timeout=5000)
+    await page.wait_for_selector('#intro', state='detached', timeout=6000)
     ok(f'{name}: launch animation finishes and removes itself', True)
+    order = await page.evaluate('[...document.querySelectorAll(window.innerWidth >= 960 ? "#sidebar a.nav-item" : "#tabbar a")].map(a => a.getAttribute("href"))')
+    ok(f'{name}: Call sheet is the first tab', order[:1] == ['#/sheet'] and order[1:] == ['#/day', '#/scenes', '#/cast'], str(order))
+    if not wide:
+        boxes = await page.evaluate('[...document.querySelectorAll("#tabbar a")].map(a => a.getBoundingClientRect().left)')
+        ok(f'{name}: Sheet tab sits at the bottom left', boxes == sorted(boxes) and boxes[0] < 60, str(boxes))
+    ok(f'{name}: wrap is shown as wrap / end', 'Wrap / end' in await page.inner_text('#main .hero') and 'Wrap / end' in await page.inner_text('#main .schedule'))
     ok(f'{name}: first visit opens the Minnal Murali demo sheet', page.url.endswith('#/sheet') and 'മിന്നൽ മുരളി' in await page.inner_text('#main .hero') and await page.locator('#main .schedule > li').count() == 15)
     ok(f'{name}: shooting call joins the schedule', 'Shooting call' in await page.inner_text('#main .schedule') and 'First shot' in await page.inner_text('#main .schedule'))
     ok(f'{name}: favicon is the Canva hand icon', await page.evaluate('[...document.querySelectorAll("link[rel~=icon]")].map(l => l.getAttribute("href")).join(" ")') == 'assets/img/favicon.ico assets/img/logo-32.png assets/img/logo-64.png')
@@ -169,6 +182,7 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: wrap before call is rejected', 'after the general call' in await page.inner_text('.prop[data-field=wrapTime] .err'))
     await page.fill('#f-wrapTime', '17:30')
     ok(f'{name}: wrap error clears', not await page.is_visible('.prop[data-field=wrapTime].has-error'))
+    ok(f'{name}: wrap field is labelled wrap / end', 'Wrap / end' in await page.inner_text('.prop[data-field=wrapTime]'))
     await page.fill('#f-notes', 'Report to the indicated set. Follow costume continuity.')
     groups = await page.locator('#day-form .props-h').all_inner_texts()
     ok(f'{name}: day form grouped like a call sheet', groups == ['Production', 'Shoot day', 'Calls', 'Location and safety', 'Notes'], str(groups))
@@ -442,8 +456,8 @@ async def flow(browser, name, vp, mobile):
     await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=5000); await page.wait_for_timeout(300)
     ok(f'{name}: the open sheet is remembered after reload', 'മഴയോർമ്മ' in await page.inner_text('#main'))
 
-    # AI reader: the site talks to its own proxy, never to the AI provider with a key
-    calls = {'chat': 0, 'auth': None}
+    # AI reader and voice: Sarvam, mocked here (the real service is checked by tests/ai-live.mjs)
+    calls = {'chat': 0, 'auth': None, 'key': None, 'path': None, 'stt': 0, 'stt_forms': [], 'stt_key': None}
     mode = {'status': 200}
     canned = {"scenes": [
         {"line": 2, "number": "61", "time": "07:15", "description": "Jaison and Josemon test his strength on the mango tree.", "setting": "EXT", "story_time": "DAY", "location": "mango tree", "characters": ["Jaison", "Josemon"]},
@@ -451,36 +465,63 @@ async def flow(browser, name, vp, mobile):
         {"line": 4, "number": "63", "time": "13:00", "description": "Biji travel agency-il ticket book cheyyunnu.", "setting": "INT", "story_time": "DAY", "location": "travel agency", "characters": ["Biji"]},
         {"line": 6, "number": "64", "time": "15:00", "description": "Saajan and Jaison at the police station, after lunch", "setting": None, "story_time": None, "location": "police station", "characters": ["Saajan", "Arjun"]}],
         "skipped": [{"line": 1, "reason": "day heading"}, {"line": 5, "reason": "lunch break"}]}
-    cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS'}
+    cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,api-subscription-key', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS'}
+    heard = [("Scene 23. Exterior day, 9:30 a.m. Jaison runs along the river.", 'en-IN'), ("സീൻ 31, രാവിലെ 11:30. ഷിബു ചായക്കടയിൽ ചായ അടിക്കുന്നു.", 'ml-IN')]
+    def multipart(req):
+        body = req.post_data_buffer or b''
+        ct = req.headers.get('content-type', '')
+        b = ct.split('boundary=')[-1].strip('"').encode()
+        out = {}
+        for part in body.split(b'--' + b)[1:]:
+            if part.startswith(b'--'): break
+            head, _, val = part.partition(b'\r\n\r\n')
+            m = re.search(rb'name="([^"]+)"', head)
+            if m: out[m.group(1).decode()] = val[:-2] if val.endswith(b'\r\n') else val
+        return out
     async def r_config(route):
-        await route.fulfill(status=200, content_type='text/javascript', body="export const CONFIG = { aiEndpoint: 'https://ai-proxy.evide.test' };")
-    async def r_chat(route):
-        if route.request.method == 'OPTIONS':
+        await route.fulfill(status=200, content_type='text/javascript', body="export const CONFIG = { aiBase: '', aiKey: 'test-key' };")
+    async def r_sarvam(route):
+        req = route.request
+        if req.method == 'OPTIONS':
             await route.fulfill(status=204, headers=cors); return
+        if req.url.endswith('/speech-to-text'):
+            calls['stt_key'] = req.headers.get('api-subscription-key')
+            form = multipart(req)
+            i = calls['stt']; calls['stt'] += 1
+            calls['stt_forms'].append(form)
+            if i < 2 and SEG_OUT and 'file' in form:
+                with open(SEG_OUT.replace('{i}', str(i + 1)), 'wb') as fh: fh.write(form['file'])
+            text, lang = heard[i % 2]
+            await asyncio.sleep(0.3)
+            await route.fulfill(status=200, headers=cors, content_type='application/json', body=json.dumps({"request_id": "t", "transcript": text, "language_code": lang, "language_probability": 0.99}, ensure_ascii=False)); return
         calls['chat'] += 1
-        calls['auth'] = route.request.headers.get('authorization')
+        calls['auth'] = req.headers.get('authorization')
+        calls['key'] = req.headers.get('api-subscription-key')
+        calls['path'] = req.url
+        calls['body'] = json.loads(req.post_data or '{}')
         if mode['status'] != 200:
             await route.fulfill(status=mode['status'], headers=cors, content_type='application/json', body=json.dumps({"error": {"message": "busy"}})); return
         await asyncio.sleep(0.6)
-        await route.fulfill(status=200, headers=cors, content_type='application/json', body=json.dumps({"model": "openai/gpt-oss-120b", "choices": [{"message": {"content": json.dumps(canned)}}]}))
+        await route.fulfill(status=200, headers=cors, content_type='application/json', body=json.dumps({"model": "sarvam-105b", "choices": [{"message": {"content": json.dumps(canned)}}]}))
     await page.route('**/js/config.js', r_config)
-    await page.route('https://ai-proxy.evide.test/**', r_chat)
+    await page.route('https://api.sarvam.ai/**', r_sarvam)
     await page.goto(URL + '#/scenes'); await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=5000)
     await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] #paste-input'); await page.wait_for_timeout(400)
     sheet_txt = await page.inner_text('#sheet')
-    ok(f'{name}: paste sheet has no reader switch, settings or provider name', await page.locator('#sheet [data-reader], #sheet [data-ai-settings]').count() == 0 and 'Groq' not in sheet_txt and 'Built-in' not in sheet_txt)
+    ok(f'{name}: paste sheet has no reader switch, language switch, settings or provider name', await page.locator('#sheet [data-reader], #sheet [data-ai-settings], #sheet [data-lang]').count() == 0 and 'Sarvam' not in sheet_txt and 'Groq' not in sheet_txt and 'Built-in' not in sheet_txt)
     ok(f'{name}: paste sheet says AI reads the list', 'AI reads scene numbers, times, sets and characters' in sheet_txt)
     await page.click('#sheet [data-example]'); await page.click('#sheet [data-send]')
     await page.wait_for_selector('#chat .bubble.typing', timeout=3000)
-    ok(f'{name}: typing indicator while AI reads', 'Groq' not in await page.inner_text('#chat .bubble.typing'))
+    ok(f'{name}: typing indicator while AI reads', 'Sarvam' not in await page.inner_text('#chat .bubble.typing'))
     await page.wait_for_selector('#chat .bubble.result'); await page.wait_for_timeout(400)
     chat_txt = await page.inner_text('#chat')
-    ok(f'{name}: browser sends no key to the proxy', calls['chat'] == 1 and calls['auth'] is None)
+    ok(f'{name}: list goes to Sarvam chat with the subscription key header', calls['chat'] == 1 and calls['auth'] is None and calls['key'] == 'test-key' and calls['path'] == 'https://api.sarvam.ai/v1/chat/completions', str(calls['path']))
+    ok(f'{name}: Sarvam request uses sarvam-105b with reasoning off and strict JSON', calls['body'].get('model') == 'sarvam-105b' and calls['body'].get('reasoning_effort', 'x') is None and calls['body']['response_format']['json_schema']['strict'] is True)
     ok(f'{name}: AI result found 6 lines, 3 ready', 'Found 6 lines. 3 are ready to add.' in chat_txt, chat_txt[-400:])
     ok(f'{name}: AI result shows sets and matched cast', 'mango tree' in chat_txt and 'Not in your cast yet: Jaison, Josemon' in chat_txt and 'Ravi' in chat_txt, chat_txt[-500:])
     ok(f'{name}: invented time is dropped', 'Scene 64' in chat_txt and 'No time found' in chat_txt)
     ok(f'{name}: skipped lines explained', 'Not a scene: lunch break' in chat_txt)
-    ok(f'{name}: result credits AI without a brand', 'Read by AI in' in chat_txt and 'Groq' not in chat_txt)
+    ok(f'{name}: result credits AI without a brand', 'Read by AI in' in chat_txt and 'Sarvam' not in chat_txt and 'Groq' not in chat_txt)
     await page.screenshot(path=f'{OUT}{name}-06b-ai.png')
     await page.uncheck('#chat [data-pick="2"]'); await page.uncheck('#chat [data-pick="3"]')
     await page.click('#sheet [data-add]'); await wait_closed(page); await page.wait_for_timeout(600)
@@ -493,7 +534,35 @@ async def flow(browser, name, vp, mobile):
     chat_txt = await page.inner_text('#chat')
     ok(f'{name}: AI failure explained and list still read', 'having trouble' in chat_txt and 'read without AI' in chat_txt and 'Scene 70, 4:00 PM' in chat_txt, chat_txt[-300:])
     await page.keyboard.press('Escape'); await wait_closed(page)
-    await page.unroute('**/js/config.js'); await page.unroute('https://ai-proxy.evide.test/**')
+    mode['status'] = 200
+
+    # voice through Sarvam: the fake microphone plays an English scene, a pause, then a Malayalam scene
+    await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] [data-mic]'); await page.wait_for_timeout(400)
+    ok(f'{name}: voice hint says either language works', 'in Malayalam or English. Evide works out which one you spoke' in await page.inner_text('#chat'))
+    await page.click('#sheet [data-mic]')
+    await page.wait_for_function('document.querySelector("#sheet [data-mic]").getAttribute("aria-pressed") === "true"', timeout=5000)
+    ok(f'{name}: mic records with no language switch', await page.is_visible('#sheet [data-voice-bar]') and await page.locator('#sheet [data-lang], #sheet .voice-langs').count() == 0)
+    for _ in range(120):
+        if calls['stt'] >= 2: break
+        await page.wait_for_timeout(250)
+    await page.wait_for_timeout(600)
+    ok(f'{name}: each pause sends one piece to Sarvam', calls['stt'] >= 2, str(calls['stt']))
+    live = await page.inner_text('#sheet [data-voice-bar]')
+    ok(f'{name}: voice bar names the language it heard', 'Heard Malayalam' in live and await page.get_attribute('#sheet [data-voice-bar]', 'data-heard') == 'ml-IN', live)
+    await page.screenshot(path=f'{OUT}{name}-06e-voice-sarvam.png')
+    await page.click('#sheet [data-mic]')
+    await page.wait_for_function('document.querySelector("#sheet [data-voice-bar]").hidden', timeout=8000)
+    spoken = await page.input_value('#paste-input')
+    lines = spoken.split('\n')
+    ok(f'{name}: English and Malayalam lines written in the order spoken', len(lines) >= 2 and lines[0] == 'Scene 23. EXT DAY, 9:30 a.m. Jaison runs along the river.' and lines[1] == 'സീൻ 31, രാവിലെ 11:30. ഷിബു ചായക്കടയിൽ ചായ അടിക്കുന്നു.', repr(spoken))
+    f0 = calls['stt_forms'][0] if calls['stt_forms'] else {}
+    terms = json.loads(f0.get('keyterms', b'[]').decode() or '[]')
+    ok(f'{name}: speech request asks Sarvam to detect the language', f0.get('model') == b'saaras:v4' and f0.get('language_code') == b'unknown' and f0.get('mode') == b'transcribe' and calls['stt_key'] == 'test-key', str({k: (v[:20] if k != 'file' else len(v)) for k, v in f0.items()}))
+    ok(f'{name}: sheet names go along as key terms', len(terms) > 0 and all(',' not in t and ';' not in t for t in terms), str(terms[:6]))
+    ok(f'{name}: recording is a real audio file', f0.get('file', b'')[:4] == b'\x1a\x45\xdf\xa3' and len(f0.get('file', b'')) > 2000, str(len(f0.get('file', b''))))
+    await page.click('#sheet [data-send]'); await page.wait_for_selector('#chat .bubble.result'); await page.wait_for_timeout(300)
+    await page.keyboard.press('Escape'); await wait_closed(page)
+    await page.unroute('**/js/config.js'); await page.unroute('https://api.sarvam.ai/**')
     await page.goto(URL + '#/sheet'); await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=5000)
     await page.wait_for_timeout(300)
 
@@ -519,18 +588,17 @@ async def flow(browser, name, vp, mobile):
     await page.click('.toast:has-text("Sheet cleared") .toast-act'); await page.wait_for_timeout(500)
     ok(f'{name}: undo clear restores', await page.input_value('#f-title') == 'മഴയോർമ്മ (Mazhayorma)')
 
-    # voice: speak the list, switch language, smart order for scenes without a time
+    # voice without the AI service: the browser's own voice typing in Indian English, then smart order
     if wide: await page.click('#sidebar a[href="#/scenes"]')
     else: await page.click('#tabbar a[href="#/scenes"]')
     await page.wait_for_timeout(300)
     await page.evaluate('window.__said = ["scene twenty five exterior day at seven thirty a m Jaison runs to the river", "scene twenty six interior night Saajan waits at the police station"]')
     await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] [data-mic]'); await page.wait_for_timeout(400)
     await page.click('#sheet [data-mic]'); await page.wait_for_timeout(500)
-    ok(f'{name}: mic starts listening in English', await page.get_attribute('#sheet [data-mic]', 'aria-pressed') == 'true' and await page.is_visible('#sheet [data-voice-bar]') and (await page.evaluate('window.__recLangs'))[-1] == 'en-IN')
+    ok(f'{name}: without the AI service the mic uses browser voice typing in en-IN', await page.get_attribute('#sheet [data-mic]', 'aria-pressed') == 'true' and await page.is_visible('#sheet [data-voice-bar]') and (await page.evaluate('window.__recLangs'))[-1] == 'en-IN')
     spoken = await page.input_value('#paste-input')
     ok(f'{name}: speech is written as scene lines', spoken == 'Scene 25 EXT DAY at 7:30 AM Jaison runs to the river\nScene 26 INT NIGHT Saajan waits at the police station', repr(spoken))
-    await page.click('#sheet [data-lang="ml-IN"]'); await page.wait_for_timeout(500)
-    ok(f'{name}: switching to Malayalam restarts listening in ml-IN', (await page.evaluate('window.__recLangs'))[-1] == 'ml-IN' and await page.get_attribute('#sheet [data-lang="ml-IN"]', 'aria-checked') == 'true')
+    ok(f'{name}: no language switch on the voice bar', await page.locator('#sheet [data-lang]').count() == 0)
     await page.screenshot(path=f'{OUT}{name}-06c-voice.png')
     await page.click('#sheet [data-mic]'); await page.wait_for_timeout(300)
     ok(f'{name}: tapping again stops listening', await page.get_attribute('#sheet [data-mic]', 'aria-pressed') == 'false' and not await page.is_visible('#sheet [data-voice-bar]'))
@@ -586,7 +654,7 @@ async def layout_pass(browser, name, vp, mobile):
 
 async def main():
     async with async_playwright() as p:
-        browser = await p.chromium.launch(**({'executable_path': CHROME} if CHROME else {}), args=['--no-sandbox'])
+        browser = await p.chromium.launch(**({'executable_path': CHROME} if CHROME else {}), args=['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', f'--use-file-for-fake-audio-capture={VOICE_WAV}', '--autoplay-policy=no-user-gesture-required'])
         await flow(browser, 'phone390', {'width': 390, 'height': 844}, True)
         await flow(browser, 'laptop1440', {'width': 1440, 'height': 900}, False)
         for nm, vp, mob in [('phone360', {'width': 360, 'height': 740}, True), ('phone430', {'width': 430, 'height': 932}, True), ('tablet768', {'width': 768, 'height': 1024}, True), ('laptop1024', {'width': 1024, 'height': 768}, False), ('laptop1280', {'width': 1280, 'height': 800}, False), ('wide1920', {'width': 1920, 'height': 1080}, False)]:

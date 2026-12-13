@@ -57,6 +57,18 @@ export function formatTime12(value) {
  * Find a clock time inside free text. Returns { value: 'HH:mm', index, length } or null.
  * Accepts "8:30 AM", "8.30am", "2 PM", "2pm", "14:00", "14.30".
  */
+// Words said or written before a clock time that tell morning from evening, in Malayalam and English.
+const PERIOD_RE = /(രാവിലെ|പുലർച്ചെ|പുലർച്ച|ഉച്ചയ്ക്ക്|ഉച്ചക്ക്|ഉച്ചയ്|ഉച്ച|പകൽ|വൈകുന്നേരം|വൈകിട്ട്|വൈകീട്ട്|സന്ധ്യയ്ക്ക്|സന്ധ്യക്ക്|രാത്രി|early morning|morning|noon|afternoon|evening|night)[\s,:-]*$/i;
+function applyPeriod(h, word) {
+  const w = String(word || '').toLowerCase();
+  if (!w) return h;
+  if (/രാവിലെ|പുലർച്ച|morning/.test(w)) return h === 12 ? 0 : h;
+  if (/ഉച്ച|noon|afternoon|പകൽ/.test(w)) return h >= 1 && h <= 6 ? h + 12 : h;
+  if (/വൈകുന്നേരം|വൈകിട്ട്|വൈകീട്ട്|സന്ധ്യ|evening/.test(w)) return h >= 1 && h <= 11 ? h + 12 : h;
+  if (/രാത്രി|night/.test(w)) return h >= 6 && h <= 11 ? h + 12 : h === 12 ? 0 : h;
+  return h;
+}
+
 export function findTimeInText(text) {
   const s = String(text || '');
   const twelve = /(^|[^\d:.])(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s*m\b\.?/i;
@@ -71,15 +83,26 @@ export function findTimeInText(text) {
       return { value: fromMinutes(h * 60 + min), index: start, length: m[0].length - m[1].length };
     }
   }
-  const twentyFour = /(^|[^\d:.])([01]?\d|2[0-3])[:.]([0-5]\d)(?![\d:.]*\d)/;
-  m = twentyFour.exec(s);
+  // 14:30, 7.15, or "7 മണി" / "7.30 മണി" (Malayalam for o'clock); a period word just before it sets AM or PM.
+  const clock = /(^|[^\d:.])([01]?\d|2[0-3])(?:[:.]([0-5]\d)(?![\d:.]*\d)(\s*മണി(?!ക്കൂ)(?:ക്ക്)?)?|\s*മണി(?!ക്കൂ)(?:ക്ക്)?)/;
+  m = clock.exec(s);
   if (m) {
+    let h = Number(m[2]);
+    const min = m[3] ? Number(m[3]) : 0;
     const start = m.index + m[1].length;
-    return { value: fromMinutes(Number(m[2]) * 60 + Number(m[3])), index: start, length: m[0].length - m[1].length };
+    const from = Math.max(0, start - 24);
+    const before = PERIOD_RE.exec(s.slice(from, start));
+    const end = m.index + m[0].length;
+    if (h <= 12 && before) {
+      // The period word belongs to the time ("രാവിലെ 11:30"), so it is taken out of the line with it.
+      h = applyPeriod(h, before[1]);
+      const at = from + before.index;
+      return { value: fromMinutes(h * 60 + min), index: at, length: end - at, period: before[1] };
+    }
+    return { value: fromMinutes(h * 60 + min), index: start, length: end - start };
   }
   return null;
 }
-
 export function parseLooseTime(text) {
   const t = String(text || '').trim();
   if (isValidTime(t)) return t;
@@ -234,7 +257,7 @@ export function validateDay(day) {
   if (!day.generalCall) e.generalCall = 'Set the general call time.';
   else if (!isValidTime(day.generalCall)) e.generalCall = 'Use a time like 06:00.';
   if (day.wrapTime && !isValidTime(day.wrapTime)) e.wrapTime = 'Use a time like 17:30.';
-  if (day.wrapTime && isValidTime(day.generalCall) && toMinutes(day.wrapTime) <= toMinutes(day.generalCall)) e.wrapTime = 'Wrap must be after the general call.';
+  if (day.wrapTime && isValidTime(day.generalCall) && toMinutes(day.wrapTime) <= toMinutes(day.generalCall)) e.wrapTime = 'Wrap / end must be after the general call.';
   if (day.shootingCall && !isValidTime(day.shootingCall)) e.shootingCall = 'Use a time like 07:30.';
   else if (day.shootingCall && isValidTime(day.generalCall) && toMinutes(day.shootingCall) < toMinutes(day.generalCall)) e.shootingCall = 'Shooting call can’t be before the general call.';
   if (day.sunrise && !isValidTime(day.sunrise)) e.sunrise = 'Use a time like 06:24.';
@@ -473,9 +496,10 @@ export function parseSceneLine(line) {
   if (heading) storyTime = heading[1].toUpperCase();
   else if (caps) storyTime = caps[1];
   else if (ml) storyTime = ml[1] === 'പകൽ' ? 'DAY' : 'NIGHT';
+  else if (time && (time.period === 'പകൽ' || time.period === 'രാത്രി')) storyTime = time.period === 'പകൽ' ? 'DAY' : 'NIGHT';
   const description = text
     // A heading written right after the number ("Sc 12 INT/EXT DAY …") is shown as tags, not repeated in the description.
-    .replace(/^[\s\-—–:.,;|)]*(?:(?:INT\.?\s*[/-]\s*EXT|INT|EXT)\b\.?[\s,./–—-]*)?(?:(?:DAY|NIGHT)\b\.?)?(?=\s|$)/, '')
+    .replace(/^[\s\-—–:.,;|)]*(?:(?:INT\.?\s*[/-]\s*EXT|INT|EXT)\b\.?[\s,./–—-]*)?(?:(?:DAY|NIGHT)\b\.?)?(?=[\s,.;:]|$)/, '')
     .replace(/\s+([.,;:])/g, '$1')
     .replace(/([.,;])(?:\s*\1)+/g, '$1')
     .replace(/^[\s\-—–:.,;|)]+/, '')
@@ -492,13 +516,16 @@ export function parseSceneList(text) {
   return String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 200).map(parseSceneLine);
 }
 
-/* ---------- AI scene reader (Groq, OpenAI-compatible API) ---------- */
-export const AI_ENDPOINT = 'https://api.groq.com/openai/v1';
-export const AI_MODELS = [
-  { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B, most accurate' },
-  { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B, fastest' }
-];
-export const AI_DEFAULT_MODEL = AI_MODELS[0].id;
+/* ---------- AI: Sarvam reads scene lists (sarvam-105b) and transcribes speech (saaras:v4) ---------- */
+export const SARVAM_BASE = 'https://api.sarvam.ai';
+export const AI_MODEL = 'sarvam-105b';
+export const STT_MODEL = 'saaras:v4';
+
+export const LANGUAGES = {
+  'ml-IN': 'Malayalam', 'en-IN': 'English', 'hi-IN': 'Hindi', 'ta-IN': 'Tamil', 'te-IN': 'Telugu', 'kn-IN': 'Kannada',
+  'bn-IN': 'Bengali', 'mr-IN': 'Marathi', 'gu-IN': 'Gujarati', 'pa-IN': 'Punjabi', 'od-IN': 'Odia'
+};
+export const languageName = code => LANGUAGES[code] || (code ? String(code) : '');
 
 const nullable = (type, extra = {}) => ({ type: [type, 'null'], ...extra });
 export const AI_SCHEMA = {
@@ -533,6 +560,7 @@ export const AI_SCHEMA = {
 
 const AI_SYSTEM = `You read scene lists for a Malayalam film call sheet. Lines may be in Malayalam, English, Manglish (Malayalam in Latin letters) or a mix. Each input line starts with its line number and "|".
 Return one item in "scenes" for every line that describes a scene to shoot, and one item in "skipped" for every other line (headings, breaks, notes), with a short reason.
+A line that names a scene (Scene, Sc, Sc. or സീൻ followed by a number) is always a scene, even when it has no clock time or says "after lunch": put it in "scenes" with time null. A shooting-day heading such as "DAY 28" is not a scene number.
 For each scene:
 - line: the line number it came from.
 - number: the scene number exactly as written (for example "18" or "18A"), or null.
@@ -548,15 +576,17 @@ export function aiLines(text) {
   return String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 200);
 }
 
-export function buildAiRequest(text, cast = [], model = AI_DEFAULT_MODEL) {
+export function buildAiRequest(text, cast = []) {
   const lines = aiLines(text);
   const known = cast.length
     ? 'Known cast (character, then actor):\n' + cast.map(c => `- ${c.character} (${c.name})`).join('\n')
     : 'Known cast: none yet.';
   return {
-    model,
+    model: AI_MODEL,
     temperature: 0,
-    max_completion_tokens: 4096,
+    max_tokens: 4096,
+    // Reasoning off: it is slower here and, at low effort, it rambled past the token limit in testing.
+    reasoning_effort: null,
     response_format: { type: 'json_schema', json_schema: { name: 'scene_list', strict: true, schema: AI_SCHEMA } },
     messages: [
       { role: 'system', content: AI_SYSTEM },
@@ -622,7 +652,8 @@ export function rowsFromAi(result, text, cast = []) {
     const rule = parseSceneLine(line);
     const it = items.get(i);
     if (!it) {
-      if (skipped.has(i)) return { ...rule, number: '', time: '', setting: '', storyTime: '', description: line, castIds: [], unknownCast: [], location: '', source: 'ai', ok: false, issues: [`Not a scene: ${skipped.get(i) || 'skipped'}`] };
+      // A line the model skipped but that has a scene number is still a scene: keep what the line says.
+      if (skipped.has(i) && !rule.number) return { ...rule, number: '', time: '', setting: '', storyTime: '', description: line, castIds: [], unknownCast: [], location: '', source: 'ai', ok: false, issues: [`Not a scene: ${skipped.get(i) || 'skipped'}`] };
       return { ...rule, castIds: [], unknownCast: [], location: '', source: 'rule' };
     }
     const flat = fold(line);
@@ -660,43 +691,71 @@ export function aiErrorMessage(err) {
   return `The AI couldn’t read the list (${s}).`;
 }
 
-function aiHeaders(key) {
-  const h = { 'Content-Type': 'application/json' };
-  if (key) h.Authorization = `Bearer ${key}`;
+function aiHeaders(key, json = true) {
+  const h = json ? { 'Content-Type': 'application/json' } : {};
+  if (key) h['api-subscription-key'] = key;
   return h;
 }
 
-export async function requestAiScenes({ text, cast = [], key = '', model = AI_DEFAULT_MODEL, endpoint = AI_ENDPOINT, fetchImpl = globalThis.fetch, signal } = {}) {
+async function aiFail(res) {
+  let detail = '';
+  try { const j = await res.json(); detail = j?.error?.message || j?.detail || j?.message || ''; } catch { /* ignore */ }
+  return new AiError(res.status, typeof detail === 'string' ? detail : JSON.stringify(detail));
+}
+
+export async function requestAiScenes({ text, cast = [], key = '', base = SARVAM_BASE, fetchImpl = globalThis.fetch, signal } = {}) {
   let res;
   try {
-    res = await fetchImpl(`${endpoint}/chat/completions`, { method: 'POST', headers: aiHeaders(key), body: JSON.stringify(buildAiRequest(text, cast, model)), signal });
+    res = await fetchImpl(`${base}/v1/chat/completions`, { method: 'POST', headers: aiHeaders(key), body: JSON.stringify(buildAiRequest(text, cast)), signal });
   } catch (e) {
     if (e && e.name === 'AbortError') throw e;
     throw new AiError(0, 'network');
   }
-  if (!res.ok) {
-    let detail = '';
-    try { detail = (await res.json())?.error?.message || ''; } catch { /* ignore */ }
-    throw new AiError(res.status, detail);
-  }
+  if (!res.ok) throw await aiFail(res);
   let parsed;
   let data;
   try {
     data = await res.json();
-    parsed = JSON.parse(data?.choices?.[0]?.message?.content || '');
+    const content = String(data?.choices?.[0]?.message?.content || '').replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '');
+    parsed = JSON.parse(content);
   } catch { throw new AiError(0, 'bad-json'); }
   if (!parsed || !Array.isArray(parsed.scenes)) throw new AiError(0, 'bad-json');
-  return { rows: rowsFromAi(parsed, text, cast), model: data.model || model };
+  return { rows: rowsFromAi(parsed, text, cast), model: data.model || AI_MODEL };
 }
 
-export async function checkAiKey({ key = '', endpoint = AI_ENDPOINT, fetchImpl = globalThis.fetch, signal } = {}) {
+/** Names worth biasing the speech model towards: cast, characters and sets on this sheet (Sarvam allows 50). */
+export function speechKeyterms(state) {
+  const out = [];
+  // Sarvam wants one term per item, with no commas or semicolons inside a term.
+  const add = v => String(v || '').split(/[,;/]/).forEach(part => { const t = trimmed(part, 60); if (t && !out.includes(t)) out.push(t); });
+  for (const c of state?.cast || []) { add(c.name); add(c.character); }
+  for (const s of state?.scenes || []) add(s.location);
+  add(state?.day?.location);
+  return out.slice(0, 50);
+}
+
+/**
+ * Speech to text with automatic language detection: language_code "unknown" lets Sarvam decide
+ * whether the person spoke Malayalam, English or a mix, and it reports what it heard.
+ */
+export async function transcribeAudio({ blob, key = '', keyterms = [], base = SARVAM_BASE, fetchImpl = globalThis.fetch, signal, filename = 'speech.webm' } = {}) {
+  const fd = new FormData();
+  fd.append('file', blob, filename);
+  fd.append('model', STT_MODEL);
+  fd.append('language_code', 'unknown');
+  fd.append('mode', 'transcribe');
+  if (keyterms.length) fd.append('keyterms', JSON.stringify(keyterms.slice(0, 50)));
   let res;
-  try { res = await fetchImpl(`${endpoint}/models`, { headers: aiHeaders(key), signal }); } catch (e) {
+  try {
+    res = await fetchImpl(`${base}/speech-to-text`, { method: 'POST', headers: aiHeaders(key, false), body: fd, signal });
+  } catch (e) {
     if (e && e.name === 'AbortError') throw e;
     throw new AiError(0, 'network');
   }
-  if (!res.ok) throw new AiError(res.status);
-  try { const j = await res.json(); return (j.data || []).map(m => m.id); } catch { return []; }
+  if (!res.ok) throw await aiFail(res);
+  let j;
+  try { j = await res.json(); } catch { throw new AiError(0, 'bad-json'); }
+  return { text: trimmed(j?.transcript, 4000), language: typeof j?.language_code === 'string' ? j.language_code : '', probability: Number(j?.language_probability) || null };
 }
 
 /* ---------- storage ---------- */

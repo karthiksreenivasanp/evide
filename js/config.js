@@ -1,8 +1,9 @@
-// Site settings.
-// aiEndpoint: URL of the small server that holds the AI key (worker/groq-proxy.js).
-// Leave it empty here. The publish workflow fills it in on the live site when the
-// repository has the secrets GROQ_API_KEY and CLOUDFLARE_API_TOKEN. The key itself
-// never reaches the browser or this repository.
+// Site settings for the AI helpers (reading pasted scene lists and spoken scenes).
+// aiBase: address of the AI service. Empty means Sarvam's own API (https://api.sarvam.ai).
+//         A small server of your own that adds the key and forwards to Sarvam also works here.
+// aiKey:  a Sarvam API subscription key. Keep it empty in the repository.
+// With neither set, Evide reads scene numbers and times on the device and uses the browser's own voice typing.
 export const CONFIG = {
-  aiEndpoint: ''
+  aiBase: '',
+  aiKey: ''
 };

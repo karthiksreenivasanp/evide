@@ -1,9 +1,0 @@
-# Cloudflare Worker that keeps the AI key secret. Deployed by .github/workflows/pages.yml
-# when the repository has the secrets GROQ_API_KEY and CLOUDFLARE_API_TOKEN.
-name = "evide-ai"
-main = "groq-proxy.js"
-compatibility_date = "2026-12-01"
-workers_dev = true
-
-[vars]
-ALLOWED_ORIGINS = "https://www.karthiksreenivasanp.social,https://karthiksreenivasanp.github.io,http://localhost:8080"

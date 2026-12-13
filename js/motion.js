@@ -196,6 +196,21 @@ export async function playIntro({ onReveal = () => {} } = {}) {
   ov.addEventListener('pointerdown', skip, { once: true });
   window.addEventListener('keydown', skip, { once: true });
 
+  // The beckon plays once, frame by frame, only if all 30 frames have loaded; otherwise the still hand stays.
+  const frames = new Image();
+  frames.src = 'assets/img/hand-beckon.webp';
+  const framesReady = (frames.decode ? frames.decode() : Promise.reject()).then(() => true, () => false);
+  const BECKON_AT = 560;
+  const BECKON_MS = 1500;
+  let beckonEnd = 0;
+  setTimeout(async () => {
+    const ok = await Promise.race([framesReady, wait(250).then(() => false)]);
+    if (!ok || skipped || !logo.isConnected) return;
+    logo.classList.add('has-frames');
+    logo.animate([{ backgroundPosition: '0% 0' }, { backgroundPosition: '100% 0' }], { duration: BECKON_MS, easing: 'steps(30, jump-none)', fill: 'forwards' });
+  }, BECKON_AT);
+  beckonEnd = BECKON_AT + BECKON_MS + 120;
+
   const ease = 'cubic-bezier(.2,.8,.2,1)';
   logo.animate([
     { opacity: 0, transform: 'translateY(14px) scale(.6) rotate(-12deg)' },
@@ -216,7 +231,7 @@ export async function playIntro({ onReveal = () => {} } = {}) {
   });
   fills.forEach(f => f.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay: at + 60, easing: 'ease-out', fill: 'forwards' }));
 
-  const until = at + 520;
+  const until = Math.max(at + 520, beckonEnd);
   for (let t = 0; t < until && !skipped; t += 40) await wait(40);
 
   const dur = skipped ? 380 : 760;
