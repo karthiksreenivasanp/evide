@@ -3,6 +3,9 @@
 export const STORAGE_KEY = 'evide:v1';
 export const LIBRARY_KEY = 'evide:sheets:v2';
 export const MAX_SHEETS = 200;
+export const MAX_TRASH = 200;
+/** Deleted sheets wait in Trash this long, like Recently Deleted in a notes app. */
+export const TRASH_DAYS = 30;
 export const SCHEMA_VERSION = 1;
 export const SETTINGS = ['INT', 'EXT', 'INT/EXT'];
 export const STORY_TIMES = ['DAY', 'NIGHT'];
@@ -782,7 +785,7 @@ export function saveState(storage, state) {
 
 /* ---------- many call sheets (like notes) ---------- */
 export function emptyLibrary() {
-  return { v: 2, activeId: '', sheets: [] };
+  return { v: 2, activeId: '', sheets: [], trash: [] };
 }
 
 function normSheet(raw) {
@@ -799,6 +802,12 @@ export function normalizeLibrary(raw) {
   lib.sheets = (Array.isArray(raw.sheets) ? raw.sheets : []).map(normSheet).filter(Boolean)
     .filter(x => (seen.has(x.id) ? false : seen.add(x.id))).slice(0, MAX_SHEETS);
   lib.activeId = lib.sheets.some(x => x.id === raw.activeId) ? raw.activeId : (lib.sheets[0]?.id || '');
+  lib.trash = (Array.isArray(raw.trash) ? raw.trash : []).map(t => {
+    const x = normSheet(t);
+    if (!x) return null;
+    x.deletedAt = typeof t.deletedAt === 'string' && !Number.isNaN(Date.parse(t.deletedAt)) ? t.deletedAt : x.updatedAt;
+    return x;
+  }).filter(Boolean).filter(x => (seen.has(x.id) ? false : seen.add(x.id))).slice(0, MAX_TRASH);
   return lib;
 }
 
@@ -809,7 +818,9 @@ export function loadLibrary(storage) {
   if (raw != null) {
     try {
       const lib = normalizeLibrary(JSON.parse(raw));
-      return { lib, status: lib.sheets.length ? 'ok' : 'empty' };
+      const purged = purgeTrash(lib);
+      // "cleared": the person deleted every sheet; that is not a first visit, so no demo comes back.
+      return { lib, status: lib.sheets.length ? 'ok' : 'cleared', purged };
     } catch {
       try { storage.setItem(`${LIBRARY_KEY}:corrupt-${Date.now()}`, raw); } catch { /* ignore */ }
       return { lib: emptyLibrary(), status: 'corrupt' };
@@ -828,7 +839,8 @@ export function loadLibrary(storage) {
 
 export function saveLibrary(storage, lib) {
   try {
-    storage.setItem(LIBRARY_KEY, JSON.stringify({ v: 2, activeId: lib.activeId, sheets: lib.sheets.map(x => ({ ...x, state: { ...x.state, v: SCHEMA_VERSION } })) }));
+    const out = x => ({ ...x, state: { ...x.state, v: SCHEMA_VERSION } });
+    storage.setItem(LIBRARY_KEY, JSON.stringify({ v: 2, activeId: lib.activeId, sheets: lib.sheets.map(out), trash: (lib.trash || []).map(out) }));
     return true;
   } catch {
     return false;
@@ -837,6 +849,59 @@ export function saveLibrary(storage, lib) {
 
 export function activeSheet(lib) {
   return lib.sheets.find(x => x.id === lib.activeId) || null;
+}
+
+/* ---------- Trash ---------- */
+/** Moves a sheet to Trash. If it was open, the most recently edited sheet left becomes the open one. */
+export function trashSheet(lib, id, now = new Date()) {
+  const i = lib.sheets.findIndex(x => x.id === id);
+  if (i < 0) return null;
+  const [sh] = lib.sheets.splice(i, 1);
+  const gone = { ...sh, deletedAt: now.toISOString() };
+  lib.trash = [gone, ...(lib.trash || []).filter(x => x.id !== id)].slice(0, MAX_TRASH);
+  if (lib.activeId === id) lib.activeId = sortSheets(lib.sheets)[0]?.id || '';
+  return gone;
+}
+
+/** Puts a sheet back with the others, as it was when it was deleted. */
+export function restoreSheet(lib, id) {
+  const i = (lib.trash || []).findIndex(x => x.id === id);
+  if (i < 0) return null;
+  const [t] = lib.trash.splice(i, 1);
+  const { deletedAt, ...sh } = t;
+  if (lib.sheets.some(x => x.id === sh.id)) sh.id = uid();
+  lib.sheets.push(sh);
+  if (!lib.activeId) lib.activeId = sh.id;
+  return sh;
+}
+
+export function deleteForever(lib, id) {
+  const before = (lib.trash || []).length;
+  lib.trash = (lib.trash || []).filter(x => x.id !== id);
+  return before !== lib.trash.length;
+}
+
+export function emptyTrash(lib) {
+  const n = (lib.trash || []).length;
+  lib.trash = [];
+  return n;
+}
+
+export function trashDaysLeft(deletedAt, now = new Date(), days = TRASH_DAYS) {
+  const gone = (now.getTime() - Date.parse(deletedAt)) / 86400000;
+  return Math.max(0, Math.ceil(days - gone));
+}
+
+/** Removes sheets that have been in Trash for more than TRASH_DAYS. Returns how many went. */
+export function purgeTrash(lib, now = new Date(), days = TRASH_DAYS) {
+  const before = (lib.trash || []).length;
+  lib.trash = (lib.trash || []).filter(x => trashDaysLeft(x.deletedAt, now, days) > 0);
+  return before - lib.trash.length;
+}
+
+/** Deleted most recently first. */
+export function sortTrash(trash) {
+  return stableSort(trash || [], (a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt));
 }
 
 /** Most recently edited first, like a notes app. */

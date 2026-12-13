@@ -54,7 +54,7 @@ const NAV = [
   { id: 'scenes', label: 'Scenes', ml: 'സീനുകൾ', icon: 'clapperboard', count: () => state.scenes.length },
   { id: 'cast', label: 'Cast', ml: 'അഭിനേതാക്കൾ', icon: 'users-round', count: () => state.cast.length }
 ];
-const ROUTE_NAMES = [...NAV.map(n => n.id), 'sheets'];
+const ROUTE_NAMES = [...NAV.map(n => n.id), 'sheets', 'trash'];
 
 function saveUi() { try { store.setItem(UI_KEY, JSON.stringify(ui)); } catch { /* ignore */ } }
 
@@ -171,8 +171,11 @@ function parseRoute() {
   const h = location.hash.replace(/^#\/?/, '');
   if (h.startsWith('s/')) return { name: 'shared', token: h.slice(2) };
   const n = h.split('/')[0];
-  return { name: ROUTE_NAMES.includes(n) ? n : (C.dayIsReady(state.day) ? 'sheet' : 'day') };
+  return { name: ROUTE_NAMES.includes(n) ? n : homeRoute() };
 }
+
+// With no sheets left (all deleted), home is the list, which offers a new sheet and Trash.
+function homeRoute() { return !lib.sheets.length && !hasData() ? 'sheets' : C.dayIsReady(state.day) ? 'sheet' : 'day'; }
 
 function go(name) {
   if (location.hash === '#/' + name) onRoute();
@@ -244,7 +247,7 @@ function renderAll() {
 function titleFor() {
   const st = route.name === 'shared' && shared?.state ? shared.state : state;
   const t = C.splitTitle(st.day.title).main;
-  const base = route.name === 'shared' ? 'Shared call sheet' : route.name === 'sheets' ? 'All call sheets' : (NAV.find(n => n.id === route.name)?.label || 'Evide');
+  const base = route.name === 'shared' ? 'Shared call sheet' : route.name === 'sheets' ? 'All call sheets' : route.name === 'trash' ? 'Trash' : (NAV.find(n => n.id === route.name)?.label || 'Evide');
   return `${t ? t + ' · ' : ''}${base} · Evide`;
 }
 
@@ -262,16 +265,18 @@ function titleBlock(st, cls) {
 
 function renderChrome() {
   const isShared = route.name === 'shared';
-  const recent = C.sortSheets(lib.sheets.length ? lib.sheets : [{ id: '', state, updatedAt: '' }]);
+  const recent = C.sortSheets(lib.sheets.length || hasData() ? (lib.sheets.length ? lib.sheets : [{ id: '', state, updatedAt: '' }]) : []);
+  const nTrash = (lib.trash || []).length;
   const shown = recent.slice(0, 6);
   if (lib.activeId && !shown.some(x => x.id === lib.activeId)) shown[shown.length - 1] = recent.find(x => x.id === lib.activeId);
   $('#sidebar').innerHTML = isShared ? '' : `
-    <div class="side-head"><a class="side-h" href="#/sheets" ${route.name === 'sheets' ? 'aria-current="page"' : ''}>Call sheets<span class="count">${lib.sheets.length || 1}</span></a>
+    <div class="side-head"><a class="side-h" href="#/sheets" ${route.name === 'sheets' ? 'aria-current="page"' : ''}>Call sheets<span class="count">${recent.length}</span></a>
       <button type="button" class="icon-btn icon-btn-sm" data-action="new-sheet" aria-label="New call sheet">${icon('plus', 18)}</button></div>
     <nav class="side-sheets" aria-label="Call sheets">
       ${shown.map(x => `<button type="button" class="side-sheet ${x.id === lib.activeId || !x.id ? 'is-active' : ''}" data-action="open-sheet" data-id="${esc(x.id)}" style="--c:${sheetHex(x.state)}" ${x.id === lib.activeId ? 'aria-current="true"' : ''}>
         <span class="side-dot" aria-hidden="true"></span>${titleBlock(x.state, 'side-title')}</button>`).join('')}
       ${recent.length > shown.length ? `<a class="side-all" href="#/sheets">See all ${recent.length}</a>` : ''}
+      <a class="side-trash ${route.name === 'trash' ? 'is-active' : ''}" href="#/trash" ${route.name === 'trash' ? 'aria-current="page"' : ''}>${icon('trash-2', 16)}<span>Trash</span>${nTrash ? `<span class="count">${nTrash}</span>` : ''}</a>
     </nav>
     <hr class="side-rule">
     <nav class="side-nav" aria-label="Sections">
@@ -283,24 +288,26 @@ function renderChrome() {
       <button type="button" class="nav-item" data-action="paste">${icon('clipboard-paste', 18)}<span class="nav-label">Paste scene list</span></button>
       <button type="button" class="nav-item" data-action="share">${icon('share-2', 18)}<span class="nav-label">Share sheet</span></button>
       <button type="button" class="nav-item" data-action="print">${icon('printer', 18)}<span class="nav-label">Print or save PDF</span></button>
-      <button type="button" class="nav-item" data-action="more">${icon('ellipsis', 18)}<span class="nav-label">More</span></button>
+      ${lib.activeId ? `<button type="button" class="nav-item nav-danger" data-action="trash-open">${icon('trash-2', 18)}<span class="nav-label">Delete sheet</span></button>` : ''}
     </div>
     <div class="side-foot" id="save-status-side"></div>`;
 
   const tbState = isShared && shared?.state ? shared.state : state;
   const page = NAV.find(n => n.id === route.name);
-  const barTitle = route.name === 'sheet' || isShared ? titleBlock(tbState, 'tb-title') : `<span class="tb-title"><span class="pt-main">${route.name === 'sheets' ? 'Call sheets' : page ? (page.id === 'day' ? 'Shoot day' : page.label) : ''}</span></span>`;
-  const sheetsBtn = `<a class="icon-btn tb-sheets" href="#/sheets" aria-label="All call sheets">${icon('files', 20)}<span class="tb-count">${lib.sheets.length || 1}</span></a>`;
+  const barTitle = route.name === 'sheet' || isShared ? titleBlock(tbState, 'tb-title') : `<span class="tb-title"><span class="pt-main">${route.name === 'sheets' ? 'Call sheets' : route.name === 'trash' ? 'Trash' : page ? (page.id === 'day' ? 'Shoot day' : page.label) : ''}</span></span>`;
+  const sheetsBtn = `<a class="icon-btn tb-sheets" href="#/sheets" aria-label="All call sheets">${icon('files', 20)}<span class="tb-count">${recent.length || 1}</span></a>`;
   $('#topbar').innerHTML = isShared ? `
     ${barTitle}
     <button type="button" class="icon-btn" data-action="print" aria-label="Print or save PDF">${icon('printer', 20)}</button>` : route.name === 'sheets' ? `
     ${barTitle}
-    <button type="button" class="icon-btn" data-action="more" aria-label="More options">${icon('ellipsis', 20)}</button>` : `
+    <a class="icon-btn tb-trash" href="#/trash" aria-label="Trash${nTrash ? `, ${plural(nTrash, 'sheet', 'sheets')}` : ''}">${icon('trash-2', 20)}${nTrash ? `<span class="tb-count">${nTrash}</span>` : ''}</a>` : route.name === 'trash' ? `
+    <a class="icon-btn" href="#/sheets" aria-label="Back to call sheets">${icon('arrow-left', 20)}</a>
+    ${barTitle}` : `
     ${sheetsBtn}
     ${barTitle}
     <span class="save-pill" id="save-status-top" aria-live="polite"></span>
     <button type="button" class="icon-btn" data-action="share" aria-label="Share call sheet">${icon('share-2', 20)}</button>
-    <button type="button" class="icon-btn" data-action="more" aria-label="More options">${icon('ellipsis', 20)}</button>`;
+    ${lib.activeId || hasData() ? `<button type="button" class="icon-btn" data-action="trash-open" aria-label="Delete this call sheet">${icon('trash-2', 20)}</button>` : ''}`;
 
   $('#tabbar').innerHTML = isShared ? '' : NAV.map(n => {
     const on = route.name === n.id;
@@ -317,7 +324,8 @@ function renderSaveStatus(pulse) {
   if (!persistent) { text = 'Private mode: changes last until you close this tab'; ic = 'info'; cls = 'warn'; }
   else if (saveFailed) { text = 'Not saved. Storage is full or blocked'; ic = 'triangle-alert'; cls = 'warn'; }
   else { text = 'Saved on this device'; ic = 'check'; cls = 'ok'; }
-  if (side) side.innerHTML = `<span class="save ${cls} ${pulse ? 'pulse' : ''}">${icon(ic, 16)}<span>${text}</span></span>`;
+  // Saving is quiet; the sidebar only speaks up when something is wrong.
+  if (side) side.innerHTML = cls === 'ok' ? '' : `<span class="save ${cls} ${pulse ? 'pulse' : ''}">${icon(ic, 16)}<span>${text}</span></span>`;
   if (top) {
     top.className = `save-pill ${cls} ${pulse ? 'show' : ''}`;
     top.innerHTML = pulse ? `${icon(ic, 14)}<span>${cls === 'ok' ? 'Saved' : 'Not saved'}</span>` : '';
@@ -345,6 +353,7 @@ function renderMain() {
   else if (v === 'sheet') html = `<div class="view view-sheet">${sheetDoc(state, { mode: 'own' })}</div>`;
   else if (v === 'shared') html = viewShared();
   else if (v === 'sheets') html = viewSheets();
+  else if (v === 'trash') html = viewTrash();
   main.innerHTML = html;
   main.dataset.view = v;
   if (v === 'day') bindDay();
@@ -522,30 +531,74 @@ function agoText(iso) {
   return `Edited ${C.formatStamp(iso).split(',').slice(0, 3).join(',')}`;
 }
 
+function sheetCardMeta(st) {
+  const d = st.day;
+  return [d.dayNumber ? `Day ${d.dayNumber}${d.totalDays ? ` of ${d.totalDays}` : ''}` : '', d.date ? C.formatDate(d.date, 'short') : 'No date yet'].filter(Boolean).join(', ');
+}
+
+function trashRow() {
+  const n = (lib.trash || []).length;
+  return `<a class="trash-row" href="#/trash">${icon('trash-2', 20)}<span class="trash-row-text"><strong>Trash</strong><span>Deleted sheets stay here for ${C.TRASH_DAYS} days</span></span>${n ? `<span class="count">${n}</span>` : ''}${icon('chevron-right', 18)}</a>`;
+}
+
 function viewSheets() {
-  const all = C.sortSheets(lib.sheets.length ? lib.sheets : [{ id: '', state, updatedAt: new Date().toISOString() }]);
+  const all = C.sortSheets(lib.sheets.length ? lib.sheets : hasData() ? [{ id: '', state, updatedAt: new Date().toISOString() }] : []);
   const q = C.trimmed(ui.sheetQuery || '').toLowerCase();
   const match = x => !q || [x.state.day.title, x.state.day.location, x.state.day.dayNumber && 'day ' + x.state.day.dayNumber, x.state.day.date && C.formatDate(x.state.day.date)].join(' ').toLowerCase().includes(q);
   const list = all.filter(match);
   const actions = `<span class="wide-only">${btn('New call sheet', 'plus', 'data-action="new-sheet"', 'primary')}</span>`;
+  if (!all.length) {
+    return `<div class="view view-sheets">${vhead('Call sheets', '', '', actions)}
+      ${emptyState('files', 'No call sheets', 'Start a new sheet for your next shoot day. Deleted sheets are in Trash.', btn('New call sheet', 'plus', 'data-action="new-sheet"', 'primary'))}
+      ${trashRow()}</div>`;
+  }
   return `<div class="view view-sheets">
-    ${vhead('Call sheets', '', `${plural(all.length, 'sheet', 'sheets')} on this device, last edited first`, actions)}
+    ${vhead('Call sheets', '', `${plural(all.length, 'sheet', 'sheets')} on this device, last edited first. Press and hold a sheet for more.`, actions)}
     ${all.length > 3 ? `<div class="search"><label class="sr-only" for="sheet-q">Search call sheets</label>${icon('search', 18)}<input id="sheet-q" type="search" placeholder="Search by title, day, date or place" value="${esc(ui.sheetQuery || '')}" autocomplete="off"></div>` : ''}
     ${list.length ? `<ol class="cards sheet-list" data-flip aria-label="Call sheets">${list.map(x => {
       const st = x.state, d = st.day;
       const t = C.splitTitle(d.title);
-      const meta = [d.dayNumber ? `Day ${d.dayNumber}${d.totalDays ? ` of ${d.totalDays}` : ''}` : '', d.date ? C.formatDate(d.date, 'short') : 'No date yet'].filter(Boolean).join(', ');
+      const meta = sheetCardMeta(st);
       const on = x.id === lib.activeId || !x.id;
-      return `<li data-key="${esc(x.id || 'only')}"><div class="card sl-card ${on ? 'is-active' : ''}" style="--c:${sheetHex(st)}">
+      return `<li data-key="${esc(x.id || 'only')}"><div class="card sl-card ${on ? 'is-active' : ''}" style="--c:${sheetHex(st)}" ${x.id ? `data-menu-id="${esc(x.id)}"` : ''}>
         <button type="button" class="sl-open" data-action="open-sheet" data-id="${esc(x.id)}" aria-label="Open ${esc(t.main || 'Untitled production')}, ${esc(meta)}${on ? ', open now' : ''}">
           <span class="sl-title">${t.main ? esc(t.main) : '<span class="is-empty">Untitled production</span>'}</span>
           <span class="sl-meta">${esc(meta)}</span>
           <span class="sl-foot"><span>${plural(st.scenes.length, 'scene', 'scenes')}</span><span>${plural(st.cast.length, 'artist', 'artists')}</span>${d.location ? `<span class="sl-loc">${icon('map-pin', 14)}${esc(d.location)}</span>` : ''}</span>
           <span class="sl-when">${on ? '<span class="sl-open-tag">Open</span>' : ''}${esc(agoText(x.updatedAt))}</span>
         </button>
-        ${x.id ? `<button type="button" class="icon-btn sl-more" data-action="sheet-menu" data-id="${esc(x.id)}" aria-label="Options for ${esc(t.main || 'this sheet')}">${icon('ellipsis', 20)}</button>` : ''}
+        ${x.id ? `<button type="button" class="icon-btn sl-del" data-action="trash-sheet" data-id="${esc(x.id)}" aria-label="Delete ${esc(t.main || 'this sheet')}">${icon('trash-2', 19)}</button>` : ''}
       </div></li>`;
     }).join('')}</ol>` : emptyState('search', 'No sheets match', 'Try the production title, a day number or a place.', btn('Clear search', 'x', 'data-action="clear-search"'))}
+    ${trashRow()}
+  </div>`;
+}
+
+function viewTrash() {
+  const items = C.sortTrash(lib.trash);
+  const now = new Date();
+  const actions = items.length ? btn('Empty Trash', 'trash-2', 'data-action="empty-trash"', 'danger') : '';
+  if (!items.length) {
+    return `<div class="view view-trash">${vhead('Trash', '', '')}
+      ${emptyState('trash-2', 'Trash is empty', `Deleted call sheets stay here for ${C.TRASH_DAYS} days, then they are removed for good.`, btn('All call sheets', 'files', 'data-action="go-sheets"'))}</div>`;
+  }
+  return `<div class="view view-trash">
+    ${vhead('Trash', '', `Sheets here are removed for good ${C.TRASH_DAYS} days after you delete them.`, actions)}
+    <ol class="cards sheet-list" data-flip aria-label="Deleted call sheets">${items.map(x => {
+      const t = C.splitTitle(x.state.day.title);
+      const left = C.trashDaysLeft(x.deletedAt, now);
+      return `<li data-key="${esc(x.id)}"><div class="card sl-card tr-card" style="--c:${sheetHex(x.state)}">
+        <div class="sl-open tr-body">
+          <span class="sl-title">${t.main ? esc(t.main) : '<span class="is-empty">Untitled production</span>'}</span>
+          <span class="sl-meta">${esc(sheetCardMeta(x.state))}</span>
+          <span class="sl-foot"><span>Deleted ${esc(agoText(x.deletedAt).replace(/^Edited /, ''))}</span><span class="tr-left ${left <= 3 ? 'is-soon' : ''}">${left === 1 ? '1 day left' : `${left} days left`}</span></span>
+        </div>
+        <div class="tr-actions">
+          ${btn('Restore', 'rotate-ccw', `data-action="restore-sheet" data-id="${esc(x.id)}"`)}
+          <button type="button" class="icon-btn tr-purge" data-action="purge-sheet" data-id="${esc(x.id)}" aria-label="Delete ${esc(t.main || 'this sheet')} forever">${icon('trash-2', 19)}</button>
+        </div>
+      </div></li>`;
+    }).join('')}</ol>
   </div>`;
 }
 
@@ -614,7 +667,7 @@ function openSheetMenu(id) {
       <button type="button" class="menu-item" data-m="open">${icon('folder-open', 20)}<span><strong>Open</strong><span>Edit this call sheet</span></span></button>
       <button type="button" class="menu-item" data-m="next">${icon('calendar-plus', 20)}<span><strong>New sheet for ${esc(next)}</strong><span>Keeps the production, colour and cast names. Date, calls and scenes start empty.</span></span></button>
       <button type="button" class="menu-item" data-m="copy">${icon('copy-plus', 20)}<span><strong>Duplicate</strong><span>An exact copy you can change</span></span></button>
-      <button type="button" class="menu-item is-danger" data-m="delete">${icon('trash-2', 20)}<span><strong>Delete</strong><span>Removes this sheet from this device. You can undo right after.</span></span></button>
+      <button type="button" class="menu-item is-danger" data-m="delete">${icon('trash-2', 20)}<span><strong>Delete</strong><span>Moves it to Trash for ${C.TRASH_DAYS} days</span></span></button>
     </div>`,
     onMount: sh => sh.addEventListener('click', async e => {
       const b = e.target.closest('[data-m]');
@@ -628,22 +681,66 @@ function openSheetMenu(id) {
   });
 }
 
-async function deleteSheet(id) {
+/** Moves a sheet to Trash. Deleting the open sheet goes back to the list, like a notes app. */
+async function deleteSheet(id, { fromOpen = false } = {}) {
+  if (dlg().open) await closeSheet();
+  if (!id && !lib.sheets.length) { if (!hasData()) return; syncActive(); id = lib.activeId; }
   const x = lib.sheets.find(y => y.id === id);
   if (!x) return;
+  flushSave();
   const snap = sheetSnapshot();
   const el = $(`#main [data-key="${CSS.escape(id)}"]`);
-  await animateCollapse(el);
-  lib.sheets = lib.sheets.filter(y => y.id !== id);
-  if (lib.activeId === id) {
-    const next = C.sortSheets(lib.sheets)[0];
-    if (next) { lib.activeId = next.id; state = next.state; } else { lib.activeId = ''; state = C.emptyState(); }
+  if (el) await animateCollapse(el);
+  const wasOpen = lib.activeId === id;
+  C.trashSheet(lib, id);
+  if (wasOpen) {
+    state = C.activeSheet(lib)?.state || C.emptyState();
     personId = null;
   }
-  if (lib.sheets.length) C.saveLibrary(store, lib); else writeLibrary();
-  renderAll();
+  const ok = C.saveLibrary(store, lib);
+  if (!ok) toast('Couldn’t save on this device. Storage may be full or blocked.', { tone: 'danger' });
+  if (fromOpen && route.name !== 'sheets') go('sheets'); else renderAll();
   const t = C.splitTitle(x.state.day.title).main || 'Untitled sheet';
-  toast(`${t} deleted`, { actionLabel: 'Undo', onAction: () => restoreSnapshot(snap, 'Sheet restored') });
+  toast(`${t} moved to Trash`, { actionLabel: 'Undo', onAction: () => restoreSnapshot(snap, 'Sheet restored') });
+}
+
+async function restoreFromTrash(id) {
+  const el = $(`#main [data-key="${CSS.escape(id)}"]`);
+  const snap = sheetSnapshot();
+  if (el) await animateCollapse(el);
+  const sh = C.restoreSheet(lib, id);
+  if (!sh) return;
+  if (lib.activeId === sh.id) { state = sh.state; personId = null; }
+  C.saveLibrary(store, lib);
+  renderAll();
+  const t = C.splitTitle(sh.state.day.title).main || 'Untitled sheet';
+  toast(`${t} restored`, { actionLabel: 'Open', onAction: () => { dismissUndoToasts(); openSheetById(sh.id); } });
+  void snap;
+}
+
+async function purgeFromTrash(id) {
+  const x = (lib.trash || []).find(y => y.id === id);
+  if (!x) return;
+  const t = C.splitTitle(x.state.day.title).main || 'Untitled sheet';
+  const ok = await confirmSheet({ title: 'Delete forever?', body: `${esc(t)} will be removed from this device. This can’t be undone.`, confirm: 'Delete forever', danger: true, ic: 'trash-2' });
+  if (!ok) return;
+  const el = $(`#main [data-key="${CSS.escape(id)}"]`);
+  if (el) await animateCollapse(el);
+  C.deleteForever(lib, id);
+  C.saveLibrary(store, lib);
+  renderAll();
+  toast('Deleted forever');
+}
+
+async function emptyTrashNow() {
+  const n = (lib.trash || []).length;
+  if (!n) return;
+  const ok = await confirmSheet({ title: 'Empty Trash?', body: `${plural(n, 'sheet', 'sheets')} will be removed from this device. This can’t be undone.`, confirm: 'Empty Trash', danger: true, ic: 'trash-2' });
+  if (!ok) return;
+  C.emptyTrash(lib);
+  C.saveLibrary(store, lib);
+  renderAll();
+  toast('Trash emptied');
 }
 
 /* ---------- avatars ---------- */
@@ -1220,12 +1317,10 @@ Scene 63 - Biji travel agency-il ticket book cheyyunnu. Interior, day 1 PM
 Lunch break 1:30 PM
 Scene 64 - Saajan and Jaison at the police station, after lunch`;
 
-const pasteSub = () => aiReady()
-  ? 'AI reads scene numbers, times, sets and characters in Malayalam or English. Nothing is added until you confirm.'
-  : 'Evide reads scene numbers and times. Nothing is added until you confirm.';
 
 const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
 // Spoken scenes go to Sarvam in short pieces, one per pause; Sarvam works out the language of each piece.
+const wait_ = ms => new Promise(r => setTimeout(r, ms));
 const VOICE_PAUSE_MS = 900;
 const VOICE_MAX_MS = 25000;
 const canRecord = () => typeof window !== 'undefined' && typeof window.MediaRecorder === 'function'
@@ -1284,21 +1379,21 @@ function openPaste({ draft = '' } = {}) {
   const header = `<header class="sh-head chat-head">
       <button type="button" class="icon-btn icon-btn-on-dark" data-close aria-label="Close">${icon('x', 22)}</button>
       <span class="chat-avatar" aria-hidden="true">${icon(aiReady() ? 'sparkles' : 'clipboard-paste', 20)}</span>
-      <div class="sh-titles"><h2 class="sh-title" id="sheet-title">Paste a scene list</h2><p class="sh-sub">${pasteSub()}</p></div>
+      <div class="sh-titles"><h2 class="sh-title" id="sheet-title">Paste a scene list</h2></div>
     </header>`;
   openSheet({
     cls: 'sheet-chat', header,
     onClose: () => { if (ctrl) ctrl.abort(); wantVoice = false; if (rec) try { rec.abort(); } catch { /* ignore */ } closeVoice(); },
     body: `<div class="chat" id="chat" aria-live="polite">
         <p class="chat-day"><span>Today</span></p>
-        <div class="bubble in"><p>Paste your one-line order, one scene per line, in Malayalam, English or Manglish. Times can sit anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
-          <p>Or tap ${icon('mic', 15, 'inline-ic')} and say each scene${aiReady() ? ' in Malayalam or English. Evide works out which one you spoke' : ''}, for example <em>“Scene 23, exterior day, 9:30 AM, Jaison runs along the river”</em>. Pause between scenes.</p>
+        <div class="bubble in"><p>Paste your one-line order, one scene per line. Times can sit anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
+          <p>Or tap ${icon('mic', 15, 'inline-ic')}, say each scene with a short pause between them, and tap again to stop.</p>
           <button type="button" class="link-btn" data-example>${icon('clipboard-paste', 16)}<span>Use an example list</span></button></div>
       </div>`,
     footer: `<div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
       <div class="voice-bar" data-voice-bar hidden>
         <span class="voice-dot" aria-hidden="true"></span>
-        <span class="voice-text"><strong data-voice-state>Listening</strong><span class="voice-live" data-voice-live></span></span>
+        <span class="voice-text"><strong>Listening</strong></span>
       </div>
       <div class="composer">
         <button type="button" class="mic" data-mic aria-label="Speak the scene list" aria-pressed="false">${icon('mic', 20)}</button>
@@ -1379,19 +1474,17 @@ function openPaste({ draft = '' } = {}) {
         $$('.res.is-proposed', resEl).forEach((el, k) => !reduceMotion() && el.animate([{ background: 'var(--brand-100)' }, { background: 'transparent' }], { duration: 1200, delay: k * 60 }));
       };
       const send = async () => {
-        if (listening || voicePending) {
-          sendBtn.disabled = true;
-          await stopVoice();
-          await voiceQueue;
-          if (!sh.isConnected) return;
-          sendBtn.disabled = false;
-        }
+        // Sending while listening ends the recording; what was said is sent with what was typed.
+        if (listening) { await stopVoice(); return; }
+        if (finishing) return;
         const text = ta.value.trim();
         if (!text || sendBtn.disabled) { ta.focus(); return; }
         $$('.bubble.result, .bubble.out, .bubble.notice, .bubble.typing', chat).forEach(b => b.remove());
         parsed = []; updateAdd();
         const now = C.formatTime12(C.fromMinutes(new Date().getHours() * 60 + new Date().getMinutes()));
-        pop(bubble('out', `<p class="pre">${esc(text)}</p><span class="bubble-meta">${now}${icon('check', 14)}</span>`));
+        const out = bubble('out', `<p class="pre">${esc(text)}</p><span class="bubble-meta"><button type="button" class="bubble-edit" data-edit>Edit</button>${now}${icon('check', 14)}</span>`);
+        $('[data-edit]', out).addEventListener('click', () => { ta.value = text; grow(); ta.focus(); ta.setSelectionRange(text.length, text.length); });
+        pop(out);
         ta.value = ''; grow();
         const basic = () => C.parseSceneList(text).map(x => ({ ...x, castIds: [], unknownCast: [], location: '', source: 'rule' }));
         const basicMeta = { text: 'Scene numbers and times read on this device.', ai: false };
@@ -1407,7 +1500,7 @@ function openPaste({ draft = '' } = {}) {
           const res = await C.requestAiScenes({ text, cast: state.cast, key: aiKey(), base: aiBase(), signal: ctrl.signal });
           if (!sh.isConnected) return;
           typing.remove();
-          showResults(res.rows, { text: `Read by AI in ${((performance.now() - t0) / 1000).toFixed(1)} s. Times are used only when written in the line.`, ai: true });
+          showResults(res.rows, { text: `Read by AI in ${((performance.now() - t0) / 1000).toFixed(1)} s.`, ai: true });
         } catch (err) {
           if (!sh.isConnected) return;
           typing.remove();
@@ -1419,62 +1512,39 @@ function openPaste({ draft = '' } = {}) {
         }
       };
 
-      /* ---- voice ---- */
+      /* ---- voice ----
+         The bar only says "Listening". What was said shows up in the chat once you stop, and is read right away. */
       let voice = null;
       let voiceQueue = Promise.resolve();
-      let voicePending = 0;
       let voiceCtrl = null;
-      const setVoice = (stateText, live) => {
-        $('[data-voice-state]', vbar).textContent = stateText;
-        if (live != null) $('[data-voice-live]', vbar).textContent = live;
-      };
-      const settleBar = () => {
-        if (listening) return;
-        if (voicePending) { vbar.hidden = false; vbar.classList.add('is-busy'); setVoice('Reading what you said…'); return; }
-        vbar.hidden = true; vbar.classList.remove('is-busy');
-        if (ta.value.trim()) sendBtn.classList.add('is-ready');
-      };
+      let spoken = [];
+      let voiceFailed = false;
+      let finishing = false;
+      let recEnded = Promise.resolve();
       const setListening = on => {
         listening = on;
         micBtn.classList.toggle('is-on', on);
         micBtn.setAttribute('aria-pressed', on);
         micBtn.setAttribute('aria-label', on ? 'Stop listening' : 'Speak the scene list');
         micBtn.innerHTML = icon(on ? 'square' : 'mic', on ? 16 : 20);
-        if (on) { vbar.hidden = false; vbar.classList.remove('is-busy'); vbar.removeAttribute('data-heard'); setVoice('Listening', ''); }
-        else settleBar();
+        vbar.hidden = !on;
       };
-      const addSpoken = said => {
-        const line = C.normalizeSpoken(said);
-        if (!line) return;
-        ta.value = ta.value.trim() ? ta.value.replace(/\s*$/, '\n') + line : line;
-        grow();
-        ta.scrollTop = ta.scrollHeight;
-      };
+      const heard = said => { const line = C.normalizeSpoken(said); if (line) spoken.push(line); };
 
-      // Sarvam: one short recording per pause, read in order, language detected for each.
+      // Sarvam: one short recording per pause, read in order; the language of each piece is detected.
       const transcribe = blob => {
-        voicePending++;
-        settleBar();
         if (!voiceCtrl) voiceCtrl = new AbortController();
         const signal = voiceCtrl.signal;
         voiceQueue = voiceQueue.then(async () => {
-          if (!sh.isConnected || signal.aborted) return;
+          if (!sh.isConnected || signal.aborted || voiceFailed) return;
           try {
             const res = await C.transcribeAudio({ blob, key: aiKey(), base: aiBase(), keyterms: C.speechKeyterms(state), signal, filename: `speech.${audioExt(blob.type)}` });
-            if (!sh.isConnected) return;
-            if (res.text) {
-              addSpoken(res.text);
-              const lang = C.languageName(res.language);
-              vbar.dataset.heard = res.language || '';
-              setVoice(listening ? 'Listening' : 'Reading what you said…', lang ? `Heard ${lang}: ${res.text}` : res.text);
-            }
+            if (sh.isConnected && res.text) heard(res.text);
           } catch (err) {
             if (!sh.isConnected || (err && err.name === 'AbortError')) return;
-            if (listening && (!err.status || err.status === 401 || err.status === 403)) stopVoice({ keep: false });
-            chatNotice(`${C.aiErrorMessage(err)} What you said there wasn’t added; say it again or type it.`);
-          } finally {
-            voicePending--;
-            if (sh.isConnected) settleBar();
+            voiceFailed = true;
+            chatNotice(`${C.aiErrorMessage(err)} Say it again or type it.`);
+            if (listening) stopVoice();
           }
         });
       };
@@ -1499,7 +1569,7 @@ function openPaste({ draft = '' } = {}) {
         ctx.createMediaStreamSource(stream).connect(analyser);
         const buf = new Float32Array(analyser.fftSize);
         const type = recordType();
-        const v = { stream, ctx, timer: 0, seg: null, floor: 0.004, done: null };
+        const v = { stream, ctx, timer: 0, seg: null, floor: 0.004 };
         voice = v;
         voiceCtrl = new AbortController();
         const begin = () => {
@@ -1556,21 +1626,18 @@ function openPaste({ draft = '' } = {}) {
       };
       closeVoice = () => { if (voiceCtrl) voiceCtrl.abort(); stopRecorder({ keep: false }); };
 
-      // Without the AI service: the browser's own voice typing, in Indian English.
+      // Without the AI service: the browser's own voice typing.
       const startBrowserVoice = () => {
         if (!SpeechRec) { chatNotice('Voice typing isn’t available in this browser. Use the microphone on your phone’s keyboard instead.'); return; }
         wantVoice = true;
         rec = new SpeechRec();
         rec.lang = 'en-IN';
         rec.continuous = true;
-        rec.interimResults = true;
+        rec.interimResults = false;
+        let ended;
+        recEnded = new Promise(res => { ended = res; });
         rec.onresult = e => {
-          let interim = '';
-          for (let i = e.resultIndex; i < e.results.length; i++) {
-            const r = e.results[i];
-            if (r.isFinal) addSpoken(r[0].transcript); else interim += r[0].transcript;
-          }
-          $('[data-voice-live]', vbar).textContent = interim;
+          for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) heard(e.results[i][0].transcript);
         };
         rec.onerror = e => {
           if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { wantVoice = false; chatNotice('The microphone is blocked. Allow it for this site in the browser settings, then tap the mic again.'); }
@@ -1578,17 +1645,43 @@ function openPaste({ draft = '' } = {}) {
           else if (e.error === 'language-not-supported') { wantVoice = false; chatNotice('This browser can’t do voice typing here. Use the microphone on your phone’s keyboard instead.'); }
         };
         // Browsers stop after a pause; keep listening until the person taps stop.
-        rec.onend = () => { if (wantVoice && sh.isConnected) { try { rec.start(); return; } catch { /* fall through */ } } setListening(false); };
-        try { rec.start(); setListening(true); } catch { setListening(false); }
+        rec.onend = () => {
+          if (wantVoice && sh.isConnected) { try { rec.start(); return; } catch { /* fall through */ } }
+          ended();
+          if (listening && !finishing) stopVoice();
+        };
+        try { rec.start(); setListening(true); } catch { ended(); setListening(false); }
       };
-      const startVoice = () => (aiReady() && canRecord() ? startRecorder() : startBrowserVoice());
-      const stopVoice = async ({ keep = true } = {}) => {
+      const startVoice = () => {
+        spoken = [];
+        voiceFailed = false;
+        return aiReady() && canRecord() ? startRecorder() : startBrowserVoice();
+      };
+      const stopVoice = async () => {
+        if (finishing) return;
+        finishing = true;
         wantVoice = false;
         if (rec) try { rec.stop(); } catch { /* ignore */ }
-        const stopping = stopRecorder({ keep });
+        const stopping = stopRecorder({ keep: true });
         setListening(false);
+        sendBtn.disabled = true;
+        micBtn.disabled = true;
+        const wait = bubble('out typing', '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="sr-only">Getting what you said</span>');
+        pop(wait);
+        scrollDown();
         await stopping;
-        settleBar();
+        await Promise.race([recEnded, wait_(1500)]);
+        await voiceQueue;
+        wait.remove();
+        finishing = false;
+        if (!sh.isConnected) return;
+        sendBtn.disabled = false;
+        micBtn.disabled = false;
+        const said = spoken.join('\n');
+        spoken = [];
+        if (!said) { if (!voiceFailed) chatNotice('Nothing was heard. Tap the mic, speak, then tap it again to stop.'); return; }
+        ta.value = ta.value.trim() ? ta.value.replace(/\s*$/, '\n') + said : said;
+        send();
       };
       micBtn.addEventListener('click', () => (listening ? stopVoice() : startVoice()));
 
@@ -1761,51 +1854,9 @@ function printSheet() {
 }
 window.addEventListener('afterprint', () => { $('#print-root').innerHTML = ''; });
 
-/* ---------- more menu ---------- */
-function openMore() {
-  const onList = route.name === 'sheets';
-  openSheet({
-    title: 'More',
-    cls: 'sheet-menu',
-    body: `<div class="menu">
-      <button type="button" class="menu-item" data-m="new">${icon('file-plus-2', 20)}<span><strong>New call sheet</strong><span>A blank sheet. Your other sheets stay as they are.</span></span></button>
-      ${onList ? '' : `<button type="button" class="menu-item" data-m="next">${icon('calendar-plus', 20)}<span><strong>New sheet for the next day</strong><span>Keeps this production, colour and cast names</span></span></button>
-      <button type="button" class="menu-item" data-m="paste">${icon('clipboard-paste', 20)}<span><strong>Paste or speak a scene list</strong><span>Turn your one-line order into scenes</span></span></button>
-      <button type="button" class="menu-item" data-m="print">${icon('printer', 20)}<span><strong>Print or save PDF</strong><span>The standard call sheet layout, on A4 or Letter</span></span></button>`}
-      <button type="button" class="menu-item" data-m="demo">${icon('rotate-ccw', 20)}<span><strong>Add the demo sheet</strong><span>The sample day for <span lang="ml">മിന്നൽ മുരളി</span> (Minnal Murali), as a new sheet</span></span></button>
-      ${onList ? '' : `<button type="button" class="menu-item is-danger" data-m="clear">${icon('trash-2', 20)}<span><strong>Clear this sheet</strong><span>Empties the day, scenes and cast of the open sheet</span></span></button>`}
-    </div>
-    <p class="menu-foot">Evide keeps your sheets in this browser only. Nothing is uploaded.</p>`,
-    onMount: sh => sh.addEventListener('click', async e => {
-      const b = e.target.closest('[data-m]');
-      if (!b) return;
-      const m = b.dataset.m;
-      if (m === 'new') newSheet();
-      if (m === 'next') newSheet({ from: state, message: 'New sheet for the next day' });
-      if (m === 'demo') newSheet({ demo: true, message: 'Demo sheet added' });
-      if (m === 'paste') openPaste();
-      if (m === 'print') { await closeSheet(); printSheet(); }
-      if (m === 'clear') clearAll();
-    })
-  });
-}
-
 function hasData() {
   const d = state.day;
   return !!(d.title || d.date || d.location || d.generalCall || d.notes || state.scenes.length || state.cast.length);
-}
-
-async function clearAll() {
-  const ok = await confirmSheet({ title: 'Clear this sheet?', body: 'This empties the day, all scenes and all cast of the open sheet. Your other sheets stay. You can undo right after.', confirm: 'Clear this sheet', danger: true });
-  if (!ok) return;
-  dismissUndoToasts();
-  const before = structuredClone(state);
-  state = C.emptyState();
-  persist();
-  personId = null;
-  go('day');
-  renderAll();
-  toast('Sheet cleared', { actionLabel: 'Undo', onAction: () => restore(before) });
 }
 
 async function saveSharedCopy() {
@@ -1827,7 +1878,7 @@ function toast(message, { actionLabel = null, onAction = null, tone = '', timeou
   const el = document.createElement('div');
   el.className = `toast ${tone ? 'toast-' + tone : ''} ${actionLabel ? 'has-undo' : ''}`;
   el.setAttribute('role', tone === 'danger' ? 'alert' : 'status');
-  el.innerHTML = `<span class="toast-msg">${esc(message)}</span>${actionLabel ? `<button type="button" class="toast-act">${icon('undo-2', 16)}<span>${esc(actionLabel)}</span></button>` : ''}`;
+  el.innerHTML = `<span class="toast-msg">${esc(message)}</span>${actionLabel ? `<button type="button" class="toast-act">${actionLabel === 'Undo' ? icon('undo-2', 16) : ''}<span>${esc(actionLabel)}</span></button>` : ''}`;
   host.appendChild(el);
   requestAnimationFrame(() => el.classList.add('in'));
   let timer;
@@ -1864,7 +1915,12 @@ document.addEventListener('click', e => {
     case 'paste': openPaste(); break;
     case 'share': openShare(); break;
     case 'print': printSheet(); break;
-    case 'more': openMore(); break;
+    case 'trash-sheet': deleteSheet(id); break;
+    case 'trash-open': deleteSheet(lib.activeId, { fromOpen: true }); break;
+    case 'restore-sheet': restoreFromTrash(id); break;
+    case 'purge-sheet': purgeFromTrash(id); break;
+    case 'empty-trash': emptyTrashNow(); break;
+    case 'go-sheets': go('sheets'); break;
     case 'demo': newSheet({ demo: true, message: 'Demo sheet added' }); break;
     case 'save-copy': saveSharedCopy(); break;
     case 'new-sheet': newSheet(); break;
@@ -1924,7 +1980,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('storage', e => {
   if (e.key !== C.LIBRARY_KEY) return;
   const next = C.loadLibrary(store);
-  if (next.status !== 'ok') return;
+  if (next.status !== 'ok' && next.status !== 'cleared') return;
   const keep = lib.activeId;
   lib = next.lib;
   if (lib.sheets.some(x => x.id === keep)) lib.activeId = keep;
@@ -1932,6 +1988,45 @@ window.addEventListener('storage', e => {
   renderAll();
   toast('Updated from another tab');
 });
+/* press and hold (or right-click) a call sheet for its options: open, next day, duplicate, delete */
+let holdTimer = 0;
+let holdStart = null;
+let holdFired = false;
+const menuTarget = el => el && el.closest('[data-menu-id], #sidebar .side-sheet[data-id]');
+document.addEventListener('contextmenu', e => {
+  const c = menuTarget(e.target);
+  const id = c && (c.dataset.menuId || c.dataset.id);
+  if (!id || route.name === 'shared') return;
+  e.preventDefault();
+  if (!dlg().open) openSheetMenu(id);
+});
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch') return;
+  const c = menuTarget(e.target);
+  const id = c && (c.dataset.menuId || c.dataset.id);
+  if (!id || e.target.closest('.sl-del')) return;
+  holdFired = false;
+  holdStart = { x: e.clientX, y: e.clientY };
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => {
+    holdStart = null;
+    if (dlg().open) return;
+    holdFired = true;
+    try { navigator.vibrate && navigator.vibrate(10); } catch { /* ignore */ }
+    openSheetMenu(id);
+  }, 550);
+});
+document.addEventListener('pointermove', e => {
+  if (holdStart && Math.hypot(e.clientX - holdStart.x, e.clientY - holdStart.y) > 8) { clearTimeout(holdTimer); holdStart = null; }
+}, { passive: true });
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { clearTimeout(holdTimer); holdStart = null; }));
+// The tap that ends a hold must not also open the sheet.
+document.addEventListener('click', e => {
+  if (!holdFired) return;
+  holdFired = false;
+  if (menuTarget(e.target)) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
 let lastWide = isWide();
 let lastPane = hasPreviewPane();
 window.addEventListener('resize', () => {
@@ -1948,7 +2043,7 @@ function boot() {
   if (loaded.status === 'empty') pendingDemo = true;
   if (loaded.status === 'migrated') writeLibrary({ touch: false });
   if (pendingDemo && !location.hash.startsWith('#/s/')) useDemoOnce();
-  if (!location.hash) history.replaceState(null, '', '#/' + (C.dayIsReady(state.day) ? 'sheet' : 'day'));
+  if (!location.hash) history.replaceState(null, '', '#/' + homeRoute());
   route = { name: '' };
   onRoute().then(() => {
     document.documentElement.classList.add('is-ready');

@@ -30,6 +30,44 @@ test('many sheets save and load with the open one remembered', () => {
   assert.deepEqual(C.sortSheets(back.lib.sheets).map(x => x.id), ['b', 'a']);
 });
 
+test('deleted sheets wait in Trash, come back, and leave for good after 30 days', () => {
+  const store = memStore();
+  const lib = C.emptyLibrary();
+  const mk = (id, upd) => ({ id, createdAt: '2026-12-01T10:00:00Z', updatedAt: upd, state: C.newSheetState() });
+  lib.sheets = [mk('a', '2026-12-01T10:00:00Z'), mk('b', '2026-12-03T10:00:00Z'), mk('c', '2026-12-02T10:00:00Z')];
+  lib.activeId = 'b';
+  const gone = C.trashSheet(lib, 'b', new Date('2026-12-10T09:00:00Z'));
+  assert.equal(gone.deletedAt, '2026-12-10T09:00:00.000Z');
+  assert.deepEqual(lib.sheets.map(x => x.id), ['a', 'c']);
+  assert.equal(lib.activeId, 'c', 'the most recently edited sheet left opens');
+  assert.equal(C.trashDaysLeft(gone.deletedAt, new Date('2026-12-11T09:00:00Z')), 29);
+  C.trashSheet(lib, 'a', new Date('2026-12-12T09:00:00Z'));
+  assert.deepEqual(C.sortTrash(lib.trash).map(x => x.id), ['a', 'b']);
+  assert.ok(C.saveLibrary(store, lib));
+  const back = C.loadLibrary(store).lib;
+  assert.deepEqual(back.trash.map(x => x.id).sort(), ['a', 'b']);
+  const r = C.restoreSheet(back, 'b');
+  assert.equal(r.deletedAt, undefined);
+  assert.deepEqual(back.sheets.map(x => x.id).sort(), ['b', 'c']);
+  assert.deepEqual(back.trash.map(x => x.id), ['a']);
+  assert.equal(C.restoreSheet(back, 'zz'), null);
+  assert.equal(C.purgeTrash(back, new Date('2027-01-10T09:00:00Z')), 0, 'day 29: still there');
+  assert.equal(C.purgeTrash(back, new Date('2027-01-11T09:00:01Z')), 1, 'after 30 days it goes');
+  C.trashSheet(back, 'b'); C.trashSheet(back, 'c');
+  assert.equal(back.activeId, '');
+  assert.ok(C.deleteForever(back, 'b'));
+  assert.equal(C.emptyTrash(back), 1);
+  assert.ok(C.saveLibrary(store, back));
+  assert.equal(C.loadLibrary(store).status, 'cleared', 'all deleted is not a first visit: the demo does not come back');
+});
+
+test('a sheet in Trash older than 30 days is removed when Evide opens', () => {
+  const store = memStore({ [C.LIBRARY_KEY]: JSON.stringify({ v: 2, activeId: 'a', sheets: [{ id: 'a', state: C.emptyState() }], trash: [{ id: 'old', deletedAt: '2020-01-01T00:00:00Z', state: C.emptyState() }, { id: 'new', deletedAt: new Date().toISOString(), state: C.emptyState() }] }) });
+  const r = C.loadLibrary(store);
+  assert.equal(r.purged, 1);
+  assert.deepEqual(r.lib.trash.map(x => x.id), ['new']);
+});
+
 test('broken saved sheets are kept aside and a blank list starts', () => {
   const store = memStore({ [C.LIBRARY_KEY]: '{oops' });
   const r = C.loadLibrary(store);
