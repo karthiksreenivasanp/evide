@@ -622,6 +622,14 @@ const fold = s => String(s || '').toLowerCase().normalize('NFC').replace(/[ൺ�
 // Malayalam names take suffixes (ജോസ്മോൻ + ഉം = ജോസ്മോനും), so compare on the stem without a final virama.
 const stem = s => s.replace(/\u0D4D$/, '');
 
+/** Latin names reduced to their consonants and first vowel: "jaison" and "jason" both become "jsn-a". Other scripts give "". */
+function soundKey(word) {
+  const w = String(word || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!w || !/^[a-z .'-]+$/.test(String(word || '').toLowerCase())) return '';
+  const cons = w.replace(/ph/g, 'f').replace(/th/g, 't').replace(/(.)[aeiouyhw]+/g, '$1').replace(/(.)\1+/g, '$1');
+  return cons.length >= 3 ? `${cons}-${(w.match(/[aeiou]/) || [''])[0]}` : '';
+}
+
 /** Match character names (any language, inflected forms too) to cast members. */
 export function matchCast(names, cast) {
   const ids = [];
@@ -635,7 +643,14 @@ export function matchCast(names, cast) {
   for (const raw of names || []) {
     const n = stem(fold(raw));
     if (!n) continue;
-    const hit = table.find(t => t.keys.some(k => k === n || (k.length >= 3 && (n.startsWith(k) || k.startsWith(n) && n.length >= 3))));
+    let hit = table.find(t => t.keys.some(k => k === n || (k.length >= 3 && (n.startsWith(k) || k.startsWith(n) && n.length >= 3))));
+    // Spoken names come back spelt the usual way ("Jason" for Jaison): match on the consonants,
+    // but only when exactly one cast member sounds like it.
+    if (!hit) {
+      const sk = soundKey(n);
+      const near = sk ? table.filter(t => t.keys.some(k => soundKey(k) === sk)) : [];
+      if (near.length === 1) hit = near[0];
+    }
     if (hit) { if (!ids.includes(hit.id)) ids.push(hit.id); } else if (!unknown.includes(raw.trim())) unknown.push(raw.trim());
   }
   return { ids, unknown };

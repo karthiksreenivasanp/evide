@@ -65,7 +65,7 @@ Any static file server works; ES modules need `http://`, not `file://`.
 ## Tests
 
 ```bash
-npm test                          # 45 unit tests: core logic, many sheets, colour, voice text, smart order, Sarvam requests and reply checks (Node 20+)
+npm test                          # 46 unit tests: core logic, many sheets, colour, voice text, smart order, Sarvam requests and reply checks (Node 20+)
 python3 tests/e2e.py http://localhost:8080/   # browser walkthrough of every option (needs Playwright)
 ```
 

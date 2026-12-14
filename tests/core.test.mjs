@@ -241,6 +241,15 @@ test('time and heading copied into an AI description are taken out', () => {
   assert.equal(rows[0].description, 'Jaison climbs the mango tree.');
 });
 
+test('a spoken name spelt the usual way still finds the artist', () => {
+  assert.deepEqual(C.matchCast(['Jason'], CAST).ids, ['j']);
+  assert.deepEqual(C.matchCast(['Jason', 'Josemon'], CAST).ids, ['j', 'o']);
+  assert.deepEqual(C.matchCast(['Jasmine'], CAST).unknown, ['Jasmine'], 'Josemon has the same consonants but not the same first vowel');
+  assert.deepEqual(C.matchCast(['Ravi'], CAST).unknown, ['Ravi'], 'different consonants do not match');
+  const twins = [{ id: 'a', name: 'Jaison', character: '' }, { id: 'b', name: 'Jayson', character: '' }];
+  assert.deepEqual(C.matchCast(['Jason'], twins).unknown, ['Jason'], 'no guess when two artists sound alike');
+});
+
 test('cast matching handles Malayalam suffixes and English spellings', () => {
   const { ids, unknown } = C.matchCast(['ജോസ്മോനും', 'ജെയ്സണും', 'shibu', 'Pothan'], CAST);
   assert.deepEqual(ids, ['o', 'j', 's']);
