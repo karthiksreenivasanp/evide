@@ -641,6 +641,34 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: sheet names go along as key terms', len(terms) > 0 and all(',' not in t and ';' not in t for t in terms), str(terms[:6]))
     ok(f'{name}: recording is a real audio file', f0.get('file', b'')[:4] == b'\x1a\x45\xdf\xa3' and len(f0.get('file', b'')) > 2000, str(len(f0.get('file', b''))))
     await page.keyboard.press('Escape'); await wait_closed(page)
+
+    # the sample recording: plays like a voice note, and "Try it" sends it through the same steps as a recording
+    await page.click('.vh-actions [data-action=paste]'); await page.wait_for_selector('#sheet[open] [data-sample]'); await page.wait_for_timeout(400)
+    vn = page.locator('#chat [data-sample]')
+    ok(f'{name}: sample recording sits in the chat as a voice note', await vn.locator('[data-vn-play]').count() == 1 and await vn.locator('.vn-wave i').count() == 40 and (await vn.locator('[data-vn-time]').inner_text()) == '0:17' and await vn.locator('[data-vn-try]').count() == 1)
+    ok(f'{name}: sample audio is not downloaded until played', await page.evaluate('document.querySelector("[data-vn-audio]").readyState') == 0)
+    await vn.locator('[data-vn-play]').click()
+    await page.wait_for_function('document.querySelector("[data-vn-audio]").currentTime > 1', timeout=8000)
+    st = await page.evaluate('(() => { const a = document.querySelector("[data-vn-audio]"); return [a.paused, Math.round(a.duration), document.querySelectorAll(".vn-wave i.on").length, document.querySelector("[data-vn-play]").getAttribute("aria-label"), document.querySelector("[data-vn-time]").textContent]; })()')
+    ok(f'{name}: the sample plays, the wave fills in and the time counts up', st[0] is False and st[1] == 17 and st[2] >= 2 and st[3] == 'Pause the sample recording' and st[4].startswith('0:0'), str(st))
+    await page.screenshot(path=f'{OUT}{name}-06g-sample-voice.png')
+    await vn.locator('[data-vn-play]').click(); await page.wait_for_timeout(200)
+    ok(f'{name}: tapping again pauses the sample', await page.evaluate('document.querySelector("[data-vn-audio]").paused') and await vn.locator('[data-vn-play]').get_attribute('aria-label') == 'Play a sample recording')
+    bb = await vn.locator('.vn-wave').bounding_box()
+    await page.mouse.click(bb['x'] + bb['width'] * 0.75, bb['y'] + bb['height'] / 2); await page.wait_for_timeout(200)
+    seek, seekable = await page.evaluate('(() => { const a = document.querySelector("[data-vn-audio]"); return [a.currentTime, a.seekable.length > 0 && a.seekable.end(0) > 1]; })()')
+    # Seeking needs a server that answers range requests (GitHub Pages does; python -m http.server does not).
+    ok(f'{name}: tapping the wave jumps to that point' + ('' if seekable else ' (skipped: this server cannot seek)'), (11.5 < seek < 14.5) if seekable else True, str(seek))
+    calls['chat'] = 0
+    stt0 = calls['stt']
+    await vn.locator('[data-vn-try]').click()
+    await page.wait_for_selector('#chat .bubble.result', timeout=15000); await page.wait_for_timeout(300)
+    forms = calls['stt_forms'][stt0:]
+    ok(f'{name}: Try sends the sample to Sarvam in two pieces, like a recording', calls['stt'] - stt0 == 2 and all(f.get('language_code') == b'unknown' and f.get('model') == b'saaras:v4' and f.get('file', b'')[:3] in (b'ID3', b'\xff\xfb', b'\xff\xf3') for f in forms), str([(k, len(v)) for f in forms for k, v in f.items() if k == 'file']))
+    said = await page.inner_text('#chat .bubble.out p.pre')
+    ok(f'{name}: the sample’s text shows in the chat and is read', len(said.split('\n')) == 2 and calls['chat'] == 1 and await page.locator('#chat .bubble.result').count() == 1, repr(said))
+    ok(f'{name}: the sample stopped playing for Try', await page.evaluate('document.querySelector("[data-vn-audio]").paused'))
+    await page.keyboard.press('Escape'); await wait_closed(page)
     await page.unroute('**/js/config.js'); await page.unroute('https://api.sarvam.ai/**')
     await page.goto(URL + '#/sheet'); await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=5000)
     await page.wait_for_timeout(300)
@@ -654,6 +682,7 @@ async def flow(browser, name, vp, mobile):
     await page.click('#sheet [data-mic]'); await page.wait_for_timeout(500)
     ok(f'{name}: without the AI service the mic uses browser voice typing', await page.get_attribute('#sheet [data-mic]', 'aria-pressed') == 'true' and await page.is_visible('#sheet [data-voice-bar]') and (await page.evaluate('window.__recLangs'))[-1] == 'en-IN')
     ok(f'{name}: no language switch on the voice bar', await page.locator('#sheet [data-lang]').count() == 0)
+    ok(f'{name}: without the AI service the sample can be heard but not sent', await page.locator('#chat [data-sample] [data-vn-play]').count() == 1 and await page.locator('#chat [data-vn-try]').count() == 0)
     await page.screenshot(path=f'{OUT}{name}-06c-voice.png')
     await page.click('#sheet [data-mic]'); await page.wait_for_timeout(300)
     ok(f'{name}: tapping again stops listening', await page.get_attribute('#sheet [data-mic]', 'aria-pressed') == 'false' and not await page.is_visible('#sheet [data-voice-bar]'))

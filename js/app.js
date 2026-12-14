@@ -1327,7 +1327,27 @@ const canRecord = () => typeof window !== 'undefined' && typeof window.MediaReco
   && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && !!(window.AudioContext || window.webkitAudioContext);
 const recordType = () => ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
   .find(t => { try { return MediaRecorder.isTypeSupported(t); } catch { return false; } }) || '';
-const audioExt = t => (/mp4|m4a|aac/.test(t) ? 'm4a' : /ogg/.test(t) ? 'ogg' : /wav/.test(t) ? 'wav' : 'webm');
+const audioExt = t => (/mp4|m4a|aac/.test(t) ? 'm4a' : /mpeg|mp3/.test(t) ? 'mp3' : /ogg/.test(t) ? 'ogg' : /wav/.test(t) ? 'wav' : 'webm');
+
+/* A sample recording, made with Sarvam's text to speech: an English scene, a pause, then a Malayalam scene.
+   It plays like a voice note, and "Try it" sends its two pieces through the same steps as a real recording. */
+const SAMPLE_VOICE = {
+  src: 'assets/audio/sample-voice.mp3',
+  pieces: ['assets/audio/sample-voice-1.mp3', 'assets/audio/sample-voice-2.mp3'],
+  seconds: 17,
+  peaks: [0.12, 0.87, 0.77, 0.4, 0.96, 0.63, 0.78, 0.89, 0.68, 0.86, 0.5, 0.92, 0.75, 1, 0.87, 0.47, 0.76, 0.89, 0.81, 0.38, 0.12, 0.12, 0.72, 0.75, 0.82, 0.57, 0.67, 0.76, 0.78, 0.8, 0.48, 0.12, 0.7, 0.95, 0.79, 0.72, 0.85, 0.79, 0.66, 0.14]
+};
+const clock = sec => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+const sampleVoiceHTML = () => `<div class="bubble in voice-note" data-sample>
+    <div class="vn">
+      <button type="button" class="vn-play" data-vn-play aria-label="Play a sample recording">${icon('play', 18)}</button>
+      <div class="vn-wave" data-vn-wave role="slider" tabindex="0" aria-label="Sample recording position" aria-valuemin="0" aria-valuemax="${SAMPLE_VOICE.seconds}" aria-valuenow="0">${SAMPLE_VOICE.peaks.map(p => `<i style="--h:${p}"></i>`).join('')}</div>
+      <span class="vn-time" data-vn-time>${clock(SAMPLE_VOICE.seconds)}</span>
+    </div>
+    <p class="vn-cap">A sample recording: two scenes, with a pause between them.</p>
+    ${aiReady() ? `<button type="button" class="link-btn" data-vn-try>${icon('audio-lines', 16)}<span>Try it with this recording</span></button>` : ''}
+    <audio data-vn-audio preload="none" src="${SAMPLE_VOICE.src}"></audio>
+  </div>`;
 
 const skippedRow = r => r.source === 'ai' && /^Not a scene/.test((r.issues || [])[0] || '');
 const needsTime = r => !r.ok && !skippedRow(r) && !r.time && r.number && r.description;
@@ -1383,12 +1403,13 @@ function openPaste({ draft = '' } = {}) {
     </header>`;
   openSheet({
     cls: 'sheet-chat', header,
-    onClose: () => { if (ctrl) ctrl.abort(); wantVoice = false; if (rec) try { rec.abort(); } catch { /* ignore */ } closeVoice(); },
+    onClose: () => { if (ctrl) ctrl.abort(); wantVoice = false; if (rec) try { rec.abort(); } catch { /* ignore */ } closeVoice(); const a = $('[data-vn-audio]'); if (a) a.pause(); },
     body: `<div class="chat" id="chat" aria-live="polite">
         <p class="chat-day"><span>Today</span></p>
         <div class="bubble in"><p>Paste your one-line order, one scene per line. Times can sit anywhere in the line, like <strong>8:30 AM</strong>, <strong>2 PM</strong> or <strong>14:00</strong>.</p>
           <p>Or tap ${icon('mic', 15, 'inline-ic')}, say each scene with a short pause between them, and tap again to stop.</p>
           <button type="button" class="link-btn" data-example>${icon('clipboard-paste', 16)}<span>Use an example list</span></button></div>
+        ${sampleVoiceHTML()}
       </div>`,
     footer: `<div class="chat-actions"><button type="button" class="btn btn-primary btn-block" data-add disabled>${icon('plus', 18)}<span>Add scenes</span></button></div>
       <div class="voice-bar" data-voice-bar hidden>
@@ -1653,25 +1674,23 @@ function openPaste({ draft = '' } = {}) {
         try { rec.start(); setListening(true); } catch { ended(); setListening(false); }
       };
       const startVoice = () => {
+        if (vnAudio) vnAudio.pause();
         spoken = [];
         voiceFailed = false;
         return aiReady() && canRecord() ? startRecorder() : startBrowserVoice();
       };
-      const stopVoice = async () => {
-        if (finishing) return;
+      // While what was said is being turned into text: a typing bubble on the person's side, buttons paused.
+      const beginFinishing = () => {
         finishing = true;
-        wantVoice = false;
-        if (rec) try { rec.stop(); } catch { /* ignore */ }
-        const stopping = stopRecorder({ keep: true });
-        setListening(false);
         sendBtn.disabled = true;
         micBtn.disabled = true;
         const wait = bubble('out typing', '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="sr-only">Getting what you said</span>');
         pop(wait);
         scrollDown();
-        await stopping;
-        await Promise.race([recEnded, wait_(1500)]);
-        await voiceQueue;
+        return wait;
+      };
+      // The text appears in the chat as the person's message and is read straight away.
+      const endFinishing = (wait, emptyNote) => {
         wait.remove();
         finishing = false;
         if (!sh.isConnected) return;
@@ -1679,10 +1698,90 @@ function openPaste({ draft = '' } = {}) {
         micBtn.disabled = false;
         const said = spoken.join('\n');
         spoken = [];
-        if (!said) { if (!voiceFailed) chatNotice('Nothing was heard. Tap the mic, speak, then tap it again to stop.'); return; }
+        if (!said) { if (!voiceFailed && emptyNote) chatNotice(emptyNote); return; }
         ta.value = ta.value.trim() ? ta.value.replace(/\s*$/, '\n') + said : said;
         send();
       };
+      const stopVoice = async () => {
+        if (finishing) return;
+        wantVoice = false;
+        if (rec) try { rec.stop(); } catch { /* ignore */ }
+        const stopping = stopRecorder({ keep: true });
+        setListening(false);
+        const wait = beginFinishing();
+        await stopping;
+        await Promise.race([recEnded, wait_(1500)]);
+        await voiceQueue;
+        endFinishing(wait, 'Nothing was heard. Tap the mic, speak, then tap it again to stop.');
+      };
+
+      /* ---- the sample recording ---- */
+      const vnAudio = $('[data-vn-audio]', sh);
+      const vnPlay = $('[data-vn-play]', sh);
+      const vnWave = $('[data-vn-wave]', sh);
+      const vnTime = $('[data-vn-time]', sh);
+      const vnBars = [...vnWave.children];
+      let vnRaf = 0;
+      const vnPaint = () => {
+        const dur = vnAudio.duration && Number.isFinite(vnAudio.duration) ? vnAudio.duration : SAMPLE_VOICE.seconds;
+        const at = vnAudio.currentTime || 0;
+        const k = Math.round((at / dur) * vnBars.length);
+        vnBars.forEach((b, i) => b.classList.toggle('on', i < k));
+        vnTime.textContent = clock(vnAudio.paused && at === 0 ? dur : at);
+        vnWave.setAttribute('aria-valuenow', Math.round(at));
+      };
+      const vnTick = () => { vnPaint(); if (!vnAudio.paused) vnRaf = requestAnimationFrame(vnTick); };
+      const vnState = playing => {
+        vnPlay.innerHTML = icon(playing ? 'pause' : 'play', 18);
+        vnPlay.setAttribute('aria-label', playing ? 'Pause the sample recording' : 'Play a sample recording');
+        vnPlay.classList.toggle('is-on', playing);
+      };
+      vnAudio.addEventListener('play', () => { vnState(true); cancelAnimationFrame(vnRaf); vnTick(); });
+      vnAudio.addEventListener('pause', () => { vnState(false); cancelAnimationFrame(vnRaf); vnPaint(); });
+      vnAudio.addEventListener('ended', () => { vnAudio.currentTime = 0; vnPaint(); });
+      vnAudio.addEventListener('error', () => { vnState(false); chatNotice('The sample recording couldn’t be played here.'); });
+      vnPlay.addEventListener('click', () => {
+        if (vnAudio.paused) { if (listening) return; vnAudio.play().catch(() => {}); } else vnAudio.pause();
+      });
+      const vnSeek = frac => {
+        const dur = vnAudio.duration && Number.isFinite(vnAudio.duration) ? vnAudio.duration : SAMPLE_VOICE.seconds;
+        try { vnAudio.currentTime = Math.max(0, Math.min(dur - 0.05, frac * dur)); } catch { /* not loaded yet */ }
+        vnPaint();
+      };
+      vnWave.addEventListener('click', e => {
+        const r = vnWave.getBoundingClientRect();
+        if (vnAudio.readyState === 0) vnAudio.load();
+        vnSeek((e.clientX - r.left) / r.width);
+      });
+      vnWave.addEventListener('keydown', e => {
+        const dur = SAMPLE_VOICE.seconds;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); vnSeek(((vnAudio.currentTime || 0) + (e.key === 'ArrowRight' ? 2 : -2)) / dur); }
+        else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); vnPlay.click(); }
+      });
+      // "Try it": the sample's two pieces go through the same steps as a real recording.
+      const vnTry = $('[data-vn-try]', sh);
+      if (vnTry) vnTry.addEventListener('click', async () => {
+        if (listening || finishing) return;
+        vnAudio.pause();
+        spoken = [];
+        voiceFailed = false;
+        voiceCtrl = new AbortController();
+        vnTry.disabled = true;
+        const wait = beginFinishing();
+        try {
+          const blobs = await Promise.all(SAMPLE_VOICE.pieces.map(async u => {
+            const r = await fetch(u);
+            if (!r.ok) throw new Error('missing');
+            return r.blob();
+          }));
+          if (sh.isConnected) blobs.forEach(b => transcribe(b));
+          await voiceQueue;
+        } catch {
+          if (sh.isConnected) chatNotice('Couldn’t load the sample recording. Check the connection and try again.');
+        }
+        vnTry.disabled = false;
+        endFinishing(wait, '');
+      });
       micBtn.addEventListener('click', () => (listening ? stopVoice() : startVoice()));
 
       sendBtn.addEventListener('click', () => { sendBtn.classList.remove('is-ready'); send(); });

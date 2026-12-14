@@ -88,7 +88,9 @@ export function findTimeInText(text) {
   }
   // 14:30, 7.15, or "7 മണി" / "7.30 മണി" (Malayalam for o'clock); a period word just before it sets AM or PM.
   const clock = /(^|[^\d:.])([01]?\d|2[0-3])(?:[:.]([0-5]\d)(?![\d:.]*\d)(\s*മണി(?!ക്കൂ)(?:ക്ക്)?)?|\s*മണി(?!ക്കൂ)(?:ക്ക്)?)/;
-  m = clock.exec(s);
+  // Spoken Malayalam often comes back as "10 മണി 30 മിനിറ്റ്" (10 o'clock, 30 minutes).
+  const mlHourMin = /(^|[^\d:.])([01]?\d|2[0-3])\s*മണി(?:ക്ക്)?[\s,]*([0-5]?\d)\s*മിനിറ്റ(?:ിന്|ിൽ|്)?/;
+  m = mlHourMin.exec(s) || clock.exec(s);
   if (m) {
     let h = Number(m[2]);
     const min = m[3] ? Number(m[3]) : 0;
@@ -1106,7 +1108,7 @@ export function normalizeSpoken(text) {
   // scene headings
   s = s.replace(/\binterior\s*(?:\/|or|and|slash)?\s*exterior\b/gi, 'INT/EXT')
     .replace(/\binterior\b/gi, 'INT').replace(/\bexterior\b/gi, 'EXT')
-    .replace(/\b(INT\/EXT|INT|EXT)\b[\s,]+(day|night)\b/g, (m, a, b) => `${a} ${b.toUpperCase()}`);
+    .replace(/\b(INT\/EXT|INT|EXT)\b[\s,]+(day|night|Day|Night|DAY|NIGHT)\b/g, (m, a, b) => `${a} ${b.toUpperCase()}`);
   return s.split('\n').map(l => l.replace(/[ \t]{2,}/g, ' ').trim()).filter(Boolean).join('\n');
 }
 

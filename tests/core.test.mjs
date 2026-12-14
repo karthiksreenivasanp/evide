@@ -308,6 +308,12 @@ test('times said in Malayalam pick morning or evening from the word before them'
   assert.equal(t('രാത്രി 8:00 കാർണിവൽ'), '20:00');
   assert.equal(t('evening 6:30'), '18:30');
   assert.equal(t('2 മണിക്കൂർ'), null, 'hours of duration are not a clock time');
+  assert.equal(t('സീൻ 62, പകൽ 10 മണി 30 മിനിറ്റ്. ഷിബു ചായക്കടയിൽ'), '10:30', 'what Sarvam writes for a spoken Malayalam time');
+  assert.equal(t('വൈകുന്നേരം 6 മണിക്ക് 15 മിനിറ്റിന്'), '18:15');
+  const sp = C.parseSceneLine('സീൻ 62, പകൽ 10 മണി 30 മിനിറ്റ്. ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു.');
+  assert.deepEqual([sp.number, sp.time, sp.storyTime, sp.description], ['62', '10:30', 'DAY', 'ഷിബു ചായക്കടയിൽ നിന്ന് ഉഷയെ കാണാൻ ഇറങ്ങുന്നു.']);
+  const en2 = C.parseSceneLine(C.normalizeSpoken('Scene sixty-one, Exterior, Day seven fifteen A.M. Jaison and Josemon test his strength on the mango tree.'));
+  assert.deepEqual([en2.number, en2.time, en2.setting, en2.storyTime, en2.description], ['61', '07:15', 'EXT', 'DAY', 'Jaison and Josemon test his strength on the mango tree.'], 'spoken English with a comma between exterior and day');
   const ml = C.parseSceneLine('സീൻ 31, രാവിലെ 11:30. ഷിബു ചായക്കടയിൽ ചായ അടിക്കുന്നു.');
   assert.deepEqual([ml.number, ml.time, ml.description], ['31', '11:30', 'ഷിബു ചായക്കടയിൽ ചായ അടിക്കുന്നു.'], 'the period word goes with the time');
   assert.equal(C.parseSceneLine('സീൻ 9 — ഉത്സവപ്പറമ്പ്, രാത്രി 8:00').storyTime, 'NIGHT');
