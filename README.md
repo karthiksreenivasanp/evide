@@ -32,7 +32,7 @@ Printed or saved as PDF, a sheet uses the standard call sheet layout: [sample PD
 
 Everything saves automatically in the browser (`localStorage`, key `evide:sheets:v2`; a single sheet from an older version is moved in on first open). Deletes, clears, new sheets and imports can be undone from the toast.
 
-**Icon.** The hand was cut out of the logo with Canva’s background remover, and the favicon and home-screen icon were designed in Canva (the hand on the sheet orange), then exported to `assets/img/`.
+**Icon.** The app icon is the Malayalam letter എ, the first letter of എവിടെ, in white on the sheet orange. It is the same Manjari Bold outline the launch writes, so the tab icon and the launch match, and it stays readable at 16 px, where the photo of the hand was not. It was drawn in Canva as a vector shape on two pages of the Evide icon design: a rounded tile for the favicon and the 192/512 px icons, and a full-bleed square with the letter inside the safe zone for the iPhone home screen and Android’s maskable icon. Both were exported from Canva at 1024 px and scaled to the sizes in `assets/img/`. The hand appears only in the launch.
 
 **Launch hand.** The beckoning hand in the launch is 30 frames taken from a short clip. Each frame went through Canva’s background remover so only the arm is left, then the frames were cleaned of stray dark pixels and placed side by side in `assets/img/hand-beckon.webp` (340 × 284 per frame). The launch shows the first frame (`hand-poster.webp`), then steps through the 30 frames once in 1.5 s. If the frames have not loaded in time, the still hand stays.
 

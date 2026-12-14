@@ -123,7 +123,26 @@ async def flow(browser, name, vp, mobile):
     ok(f'{name}: wrap is shown as wrap / end', 'Wrap / end' in await page.inner_text('#main .hero') and 'Wrap / end' in await page.inner_text('#main .schedule'))
     ok(f'{name}: first visit opens the Minnal Murali demo sheet', page.url.endswith('#/sheet') and 'മിന്നൽ മുരളി' in await page.inner_text('#main .hero') and await page.locator('#main .schedule > li').count() == 15)
     ok(f'{name}: shooting call joins the schedule', 'Shooting call' in await page.inner_text('#main .schedule') and 'First shot' in await page.inner_text('#main .schedule'))
-    ok(f'{name}: favicon is the Canva hand icon', await page.evaluate('[...document.querySelectorAll("link[rel~=icon]")].map(l => l.getAttribute("href")).join(" ")') == 'assets/img/favicon.ico assets/img/logo-32.png assets/img/logo-64.png')
+    icons = await page.evaluate('[...document.querySelectorAll("link[rel~=icon], link[rel=apple-touch-icon]")].map(l => l.getAttribute("href"))')
+    ok(f'{name}: favicon and home-screen icon links', icons == ['assets/img/favicon.ico?v=2', 'assets/img/logo-32.png?v=2', 'assets/img/logo-64.png?v=2', 'assets/img/apple-touch-icon.png?v=2'], str(icons))
+    px = await page.evaluate('''async () => {
+      const out = {};
+      for (const src of ['assets/img/logo-32.png?v=2', 'assets/img/apple-touch-icon.png?v=2', 'assets/img/icon-maskable-512.png?v=2']) {
+        const img = new Image(); img.src = src; await img.decode();
+        const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+        const d = g.getImageData(0, 0, c.width, c.height).data;
+        let white = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 235 && d[i + 1] > 235 && d[i + 2] > 235 && d[i + 3] > 200) white++;
+        const at = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data);
+        out[src] = { w: c.width, corner: at(0, 0), edge: at(Math.round(c.width / 2), 2), white: white / (c.width * c.height) };
+      }
+      return out;
+    }''')
+    t, a, m = px['assets/img/logo-32.png?v=2'], px['assets/img/apple-touch-icon.png?v=2'], px['assets/img/icon-maskable-512.png?v=2']
+    orange = lambda p: abs(p[0] - 180) < 12 and abs(p[1] - 70) < 12 and abs(p[2] - 26) < 12 and p[3] == 255
+    ok(f'{name}: favicon is a rounded orange tile with the white letter', t['w'] == 32 and t['corner'][3] == 0 and orange(t['edge']) and 0.07 < t['white'] < 0.4, str(t))
+    ok(f'{name}: home-screen icons are full-bleed orange with the letter inside', a['w'] == 180 and m['w'] == 512 and orange(a['corner']) and orange(m['corner']) and 0.06 < m['white'] < 0.3, str((a, m)))
     top_txt = await page.inner_text('#topbar') if not wide else await page.inner_text('#sidebar')
     ok(f'{name}: no wordmark or Malayalam tagline at top left', 'evide' not in top_txt.lower() and 'എവിടെ, എപ്പോൾ' not in top_txt, top_txt[:80])
     ok(f'{name}: no hand image in the header card', await page.locator('.hero-hand').count() == 0)
