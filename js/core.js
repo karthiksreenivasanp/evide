@@ -780,7 +780,10 @@ export function speechKeyterms(state) {
   for (const c of state?.cast || []) { add(c.name); add(c.character); }
   for (const s of state?.scenes || []) add(s.location);
   add(state?.day?.location);
-  return out.slice(0, 50);
+  // Names in Latin letters go first: in testing, Malayalam-script terms mixed in among them made the
+  // speech model spell English-sentence names oddly ("Jayasoon" for Jaison). Malayalam ones still help Malayalam speech.
+  const latin = out.filter(t => /^[\x20-\x7E]+$/.test(t));
+  return [...latin, ...out.filter(t => !latin.includes(t))].slice(0, 50);
 }
 
 /**

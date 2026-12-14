@@ -302,7 +302,7 @@ test('speech goes to Sarvam with language detection and the sheet names as key t
 
 test('key terms come from the cast, characters and sets on the sheet', () => {
   const st = { day: { location: 'Kurukkanmoola' }, cast: CAST, scenes: [{ location: 'Tea shop' }, { location: 'Kurukkanmoola' }] };
-  assert.deepEqual(C.speechKeyterms(st), ['Tovino Thomas', 'ജെയ്സൺ', 'Jaison', 'Vasisht Umesh', 'ജോസ്മോൻ', 'Josemon', 'Guru Somasundaram', 'ഷിബു', 'Shibu', 'Tea shop', 'Kurukkanmoola']);
+  assert.deepEqual(C.speechKeyterms(st), ['Tovino Thomas', 'Jaison', 'Vasisht Umesh', 'Josemon', 'Guru Somasundaram', 'Shibu', 'Tea shop', 'Kurukkanmoola', 'ജെയ്സൺ', 'ജോസ്മോൻ', 'ഷിബു'], 'Latin-letter names first, then Malayalam ones');
   const demo = C.speechKeyterms(C.demoState());
   assert.ok(demo.length <= 50 && demo.every(t => !/[,;]/.test(t)), 'no commas or semicolons inside a term');
   assert.ok(demo.includes('Byrakuppa') && demo.includes('Tailor shop set'));
