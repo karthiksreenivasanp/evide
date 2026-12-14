@@ -20,6 +20,7 @@ Printed or saved as PDF, a sheet uses the standard call sheet layout: [sample PD
 | Part | What you can do |
 |---|---|
 | **Call sheets** | Keep as many call sheets as you need, like notes: last edited first, search by title, day, date or place. Each sheet has a delete button; press and hold a sheet (right-click on a laptop) to open it, start the next day (keeps production, colour and cast names) or duplicate it. On a laptop the sidebar lists them; on a phone the top-left button opens the list. |
+| **Sample sheet** | The first visit opens a filled Minnal Murali sheet. A browser that deleted it before gets it back once (from Trash if it is there, otherwise as a new sheet); after that, deleting it is final. |
 | **Trash** | Deleting a sheet, from the list or from the open sheet, moves it to Trash with an Undo. Trash keeps it for 30 days and shows the days left; restore it, delete it forever, or empty Trash. After 30 days it is removed when Evide next opens. |
 | **Sheet colour** | Each sheet has its own colour: eight presets or any colour from the picker. Light picks are deepened until white text reads at 4.6:1. The colour carries into share links and print. |
 | **Shoot day** | Grouped like a call sheet. Production: title, company, director, producer, 1st AD, contact. Shoot day: day number, total days, date. Calls: general call, shooting call, wrap / end (when shooting ends for the day). Location and safety: base location, nearest hospital, weather, sunrise, sunset. Notes. Only date, base location and general call are required; a readiness card shows what is missing. |
@@ -65,7 +66,7 @@ Any static file server works; ES modules need `http://`, not `file://`.
 ## Tests
 
 ```bash
-npm test                          # 46 unit tests: core logic, many sheets, colour, voice text, smart order, Sarvam requests and reply checks (Node 20+)
+npm test                          # 47 unit tests: core logic, many sheets, colour, voice text, smart order, Sarvam requests and reply checks (Node 20+)
 python3 tests/e2e.py http://localhost:8080/   # browser walkthrough of every option (needs Playwright)
 ```
 

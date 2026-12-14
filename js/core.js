@@ -900,6 +900,38 @@ export function activeSheet(lib) {
   return lib.sheets.find(x => x.id === lib.activeId) || null;
 }
 
+/* ---------- the filled sample sheet ---------- */
+/** Set once a browser has had its chance to get the Minnal Murali sample back. */
+export const SAMPLE_FLAG_KEY = 'evide:sample-back:v1';
+const SAMPLE_TITLE = /Minnal Murali|മിന്നൽ മുരളി/;
+
+/** The filled Minnal Murali sample: its title plus at least one of its scenes (a next-day copy has no scenes yet). */
+export function isSampleSheet(sh) {
+  const st = sh && sh.state;
+  if (!st || !SAMPLE_TITLE.test(st.day?.title || '')) return false;
+  const nums = new Set(demoState().scenes.map(x => x.number));
+  return (st.scenes || []).some(x => nums.has(x.number));
+}
+
+/**
+ * Brings the filled sample back once for a browser whose copy is gone:
+ * out of Trash if it is waiting there, otherwise as a fresh sheet. Does nothing if it is still in the list.
+ */
+export function bringSampleBack(lib, now = new Date()) {
+  if (lib.sheets.some(isSampleSheet)) return { action: 'none' };
+  const inTrash = sortTrash(lib.trash).find(isSampleSheet);
+  if (inTrash) {
+    const sh = restoreSheet(lib, inTrash.id);
+    return sh ? { action: 'restored', id: sh.id } : { action: 'none' };
+  }
+  if (lib.sheets.length >= MAX_SHEETS) return { action: 'none' };
+  const at = now.toISOString();
+  const sh = { id: uid(), createdAt: at, updatedAt: at, state: demoState() };
+  lib.sheets.push(sh);
+  if (!lib.activeId) lib.activeId = sh.id;
+  return { action: 'added', id: sh.id };
+}
+
 /* ---------- Trash ---------- */
 /** Moves a sheet to Trash. If it was open, the most recently edited sheet left becomes the open one. */
 export function trashSheet(lib, id, now = new Date()) {

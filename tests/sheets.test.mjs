@@ -61,6 +61,37 @@ test('deleted sheets wait in Trash, come back, and leave for good after 30 days'
   assert.equal(C.loadLibrary(store).status, 'cleared', 'all deleted is not a first visit: the demo does not come back');
 });
 
+test('the filled sample comes back: from Trash if it is there, otherwise as a new sheet, never twice', () => {
+  const mk = (id, state) => ({ id, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z', state });
+  const other = C.newSheetState();
+  other.day.title = 'Second unit';
+  // deleted for good: added as a new sheet; the open sheet stays open
+  const lib = C.emptyLibrary();
+  lib.sheets = [mk('a', other)]; lib.activeId = 'a';
+  const r = C.bringSampleBack(lib, new Date('2026-12-14T09:00:00Z'));
+  assert.equal(r.action, 'added');
+  assert.equal(lib.sheets.length, 2);
+  const back = lib.sheets.find(x => x.id === r.id);
+  assert.equal(back.state.scenes.length, C.demoState().scenes.length);
+  assert.equal(back.updatedAt, '2026-12-14T09:00:00.000Z');
+  assert.equal(lib.activeId, 'a');
+  assert.deepEqual(C.bringSampleBack(lib), { action: 'none' }, 'already there: nothing added');
+  // waiting in Trash: restored instead of copied
+  const lib2 = C.emptyLibrary();
+  lib2.sheets = [mk('a', other)]; lib2.activeId = 'a';
+  C.trashSheet(lib2, (lib2.sheets.push(mk('s', C.demoState())), 's'));
+  const r2 = C.bringSampleBack(lib2);
+  assert.deepEqual([r2.action, lib2.sheets.length, lib2.trash.length], ['restored', 2, 0]);
+  // every sheet deleted: the sample becomes the open sheet
+  const lib3 = C.emptyLibrary();
+  const r3 = C.bringSampleBack(lib3);
+  assert.equal(lib3.activeId, r3.id);
+  // a next-day copy (same title, no scenes) is not the filled sample
+  const next = C.newSheetState(C.demoState());
+  assert.equal(C.isSampleSheet(mk('n', next)), false);
+  assert.equal(C.isSampleSheet(mk('d', C.demoState())), true);
+});
+
 test('a sheet in Trash older than 30 days is removed when Evide opens', () => {
   const store = memStore({ [C.LIBRARY_KEY]: JSON.stringify({ v: 2, activeId: 'a', sheets: [{ id: 'a', state: C.emptyState() }], trash: [{ id: 'old', deletedAt: '2020-01-01T00:00:00Z', state: C.emptyState() }, { id: 'new', deletedAt: new Date().toISOString(), state: C.emptyState() }] }) });
   const r = C.loadLibrary(store);

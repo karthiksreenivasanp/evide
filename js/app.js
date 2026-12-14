@@ -2142,6 +2142,20 @@ function boot() {
   // Someone opening a shared link sees that sheet; their own Evide gets the demo when they go to it.
   if (loaded.status === 'empty') pendingDemo = true;
   if (loaded.status === 'migrated') writeLibrary({ touch: false });
+  // Once per browser: if the filled Minnal Murali sample was deleted (before Trash existed, or since), it comes back.
+  let sampleBack = { action: 'none' };
+  try {
+    if (!store.getItem(C.SAMPLE_FLAG_KEY)) {
+      if (['ok', 'cleared', 'migrated'].includes(loaded.status)) {
+        sampleBack = C.bringSampleBack(lib);
+        if (sampleBack.action !== 'none') {
+          state = C.activeSheet(lib)?.state || state;
+          C.saveLibrary(store, lib);
+        }
+      }
+      store.setItem(C.SAMPLE_FLAG_KEY, '1');
+    }
+  } catch { /* storage blocked: nothing to bring back */ }
   if (pendingDemo && !location.hash.startsWith('#/s/')) useDemoOnce();
   if (!location.hash) history.replaceState(null, '', '#/' + homeRoute());
   route = { name: '' };
@@ -2150,6 +2164,11 @@ function boot() {
     playIntro({ onReveal: () => cascade($('#main'), { start: 160 }) });
     if (loaded.status === 'corrupt') toast('Saved data couldn’t be read, so a blank sheet was started. The old data is kept as a backup in this browser.', { tone: 'danger', timeout: 9000 });
     if (!persistent) toast('This browser blocks storage. Your sheet lasts until you close the tab.', { tone: 'danger', timeout: 8000 });
+    if (sampleBack.action !== 'none') {
+      const id = sampleBack.id;
+      toast(sampleBack.action === 'restored' ? 'Minnal Murali is back from Trash' : 'The filled Minnal Murali sheet is back in your call sheets',
+        lib.activeId === id ? { timeout: 6000 } : { timeout: 8000, actionLabel: 'Open', onAction: () => openSheetById(id) });
+    }
   });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

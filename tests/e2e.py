@@ -746,6 +746,34 @@ async def main():
         await flow(browser, 'laptop1440', {'width': 1440, 'height': 900}, False)
         for nm, vp, mob in [('phone360', {'width': 360, 'height': 740}, True), ('phone430', {'width': 430, 'height': 932}, True), ('tablet768', {'width': 768, 'height': 1024}, True), ('laptop1024', {'width': 1024, 'height': 768}, False), ('laptop1280', {'width': 1280, 'height': 800}, False), ('wide1920', {'width': 1920, 'height': 1080}, False)]:
             await layout_pass(browser, nm, vp, mob)
+        # someone who deleted the filled sample before: it comes back once, then never again
+        ctx = await browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+        await no_ai(ctx)
+        page = await ctx.new_page(); page.on('pageerror', lambda e: errors.append(f'sample-back pageerror: {e}'))
+        await page.goto(URL); await page.wait_for_selector('#intro', state='detached', timeout=8000)
+        ok('sample back: a first visit sets the flag (the demo opens anyway)', await page.evaluate("localStorage.getItem('evide:sample-back:v1')") == '1')
+        old = {'v': 2, 'activeId': 'u1', 'sheets': [{'id': 'u1', 'createdAt': '2026-12-12T10:00:00Z', 'updatedAt': '2026-12-12T10:00:00Z', 'state': {'v': 1, 'day': {'title': 'Second unit', 'date': '2026-12-20', 'location': 'Kochi', 'generalCall': '07:00'}, 'scenes': [], 'cast': []}}], 'trash': []}
+        await page.evaluate("lib => { localStorage.setItem('evide:sheets:v2', JSON.stringify(lib)); localStorage.removeItem('evide:sample-back:v1'); }", old)
+        await page.goto(URL + '#/sheets'); await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=8000); await page.wait_for_timeout(600)
+        lib = json.loads(await page.evaluate("localStorage.getItem('evide:sheets:v2')"))
+        sample = [x for x in lib['sheets'] if 'Minnal Murali' in x['state']['day']['title']]
+        ok('sample back: the filled Minnal Murali sheet is added once for an old browser', len(lib['sheets']) == 2 and len(sample) == 1 and len(sample[0]['state']['scenes']) == 6 and len(sample[0]['state']['cast']) == 6 and lib['activeId'] == 'u1', str([x['state']['day']['title'] for x in lib['sheets']]))
+        ok('sample back: a message says so, with Open', 'Minnal Murali sheet is back' in await page.inner_text('#toasts') and await page.locator('#toasts .toast-act:has-text("Open")').count() == 1)
+        await page.click('#toasts .toast-act:has-text("Open")'); await page.wait_for_timeout(700)
+        ok('sample back: Open shows it', 'മിന്നൽ മുരളി' in await page.inner_text('#main'))
+        await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=8000); await page.wait_for_timeout(400)
+        lib = json.loads(await page.evaluate("localStorage.getItem('evide:sheets:v2')"))
+        ok('sample back: never added twice', len(lib['sheets']) == 2)
+        # waiting in Trash: restored rather than copied
+        lib['trash'] = [dict(x, deletedAt='2026-12-13T10:00:00Z') for x in lib['sheets'] if 'Minnal Murali' in x['state']['day']['title']]
+        lib['sheets'] = [x for x in lib['sheets'] if 'Minnal Murali' not in x['state']['day']['title']]
+        lib['activeId'] = 'u1'
+        await page.evaluate("lib => { localStorage.setItem('evide:sheets:v2', JSON.stringify(lib)); localStorage.removeItem('evide:sample-back:v1'); }", lib)
+        await page.reload(); await page.wait_for_selector('#intro', state='detached', timeout=8000); await page.wait_for_timeout(600)
+        lib = json.loads(await page.evaluate("localStorage.getItem('evide:sheets:v2')"))
+        ok('sample back: one waiting in Trash is restored, not copied', len(lib['sheets']) == 2 and len(lib['trash']) == 0 and 'back from Trash' in await page.inner_text('#toasts'))
+        await ctx.close()
+
         # reduced motion
         ctx = await browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
         await no_ai(ctx)
