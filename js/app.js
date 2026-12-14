@@ -1330,12 +1330,13 @@ const recordType = () => ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', '
 const audioExt = t => (/mp4|m4a|aac/.test(t) ? 'm4a' : /mpeg|mp3/.test(t) ? 'mp3' : /ogg/.test(t) ? 'ogg' : /wav/.test(t) ? 'wav' : 'webm');
 
 /* A sample recording, made with Sarvam's text to speech: an English scene, a pause, then a Malayalam scene.
+   The names in the English scene were written in Malayalam script, so they are said the Malayalam way, not as English names.
    It plays like a voice note, and "Try it" sends its two pieces through the same steps as a real recording. */
 const SAMPLE_VOICE = {
   src: 'assets/audio/sample-voice.mp3',
   pieces: ['assets/audio/sample-voice-1.mp3', 'assets/audio/sample-voice-2.mp3'],
   seconds: 17,
-  peaks: [0.12, 0.87, 0.77, 0.4, 0.96, 0.63, 0.78, 0.89, 0.68, 0.86, 0.5, 0.92, 0.75, 1, 0.87, 0.47, 0.76, 0.89, 0.81, 0.38, 0.12, 0.12, 0.72, 0.75, 0.82, 0.57, 0.67, 0.76, 0.78, 0.8, 0.48, 0.12, 0.7, 0.95, 0.79, 0.72, 0.85, 0.79, 0.66, 0.14]
+  peaks: [0.12, 0.97, 0.79, 0.76, 0.86, 0.99, 0.86, 0.76, 0.86, 0.43, 1, 0.88, 0.99, 0.84, 0.87, 0.84, 0.86, 0.92, 0.44, 0.12, 0.12, 0.12, 0.88, 0.86, 0.78, 0.51, 0.9, 0.69, 0.78, 0.91, 0.38, 0.12, 0.87, 0.94, 0.89, 0.75, 0.94, 0.81, 0.72, 0.14]
 };
 const clock = sec => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 const sampleVoiceHTML = () => `<div class="bubble in voice-note" data-sample>
@@ -1727,7 +1728,7 @@ function openPaste({ draft = '' } = {}) {
         const at = vnAudio.currentTime || 0;
         const k = Math.round((at / dur) * vnBars.length);
         vnBars.forEach((b, i) => b.classList.toggle('on', i < k));
-        vnTime.textContent = clock(vnAudio.paused && at === 0 ? dur : at);
+        vnTime.textContent = clock(vnAudio.paused && at === 0 ? Math.round(dur) : at);
         vnWave.setAttribute('aria-valuenow', Math.round(at));
       };
       const vnTick = () => { vnPaint(); if (!vnAudio.paused) vnRaf = requestAnimationFrame(vnTick); };
