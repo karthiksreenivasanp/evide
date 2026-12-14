@@ -47,7 +47,7 @@ The app opens with a sample day already filled in, built from public details of 
 - **Scene lists:** `sarvam-105b` through Sarvam’s chat API, strict JSON schema, temperature 0, reasoning off (faster, and in testing its low-effort reasoning ran past the token limit). The app never shows a provider name.
 - **Voice:** `saaras:v4` speech to text with `language_code: unknown`, so Sarvam detects Malayalam, English or a mix for every piece; `mode: transcribe` writes numbers as digits. The app records until a pause of about 0.9 s (25 s at most), sends that piece, and keeps listening; pieces are written in the order spoken. Cast names, characters and sets on the sheet go along as key terms so names like Jaison and Shibu are spelt as on the sheet.
 - **No guessing:** Evide checks the reply against the pasted text. A time is kept only if it is written on that line, a description only if it was copied rather than rewritten, a set only if its words are on the line. A line with a scene number stays a scene even without a time, and is flagged “No time found” rather than filled in.
-- **Settings:** `js/config.js` has `aiKey` (a Sarvam API subscription key) and `aiBase` (empty means `https://api.sarvam.ai`; a small server of your own that adds the key also works). Both are empty in the repository. The publish workflow fills `aiKey` from the `SARVAM_API_KEY` repository secret, in the published copy only. With neither set, Evide reads scene numbers and times on the device and the mic uses the browser’s own voice typing in Indian English.
+- **Settings:** `js/config.js` has `aiKey` (a Sarvam API subscription key) and `aiBase` (empty means `https://api.sarvam.ai`; a small server of your own that adds the key also works, and its address must then be added to `connect-src` in the Content-Security-Policy in `index.html`). Both are empty in the repository. The publish workflow fills `aiKey` from the `SARVAM_API_KEY` repository secret, in the published copy only. With neither set, Evide reads scene numbers and times on the device and the mic uses the browser’s own voice typing in Indian English.
 - **The key is public on the site.** GitHub Pages only serves files, so a key the browser uses can be read by anyone who opens the site. Keep a spending limit on the Sarvam account, and change the key there if it is misused. To keep a key private, run a small server that adds it and set `aiBase` to that server instead.
 - **If the AI fails** (rate limit, no network, wrong key), Evide says why and still reads numbers and times.
 - **Check the real API from a terminal:** `SARVAM_API_KEY=… node tests/ai-live.mjs [clip.wav …]`. It reads the sample list and transcribes any audio files given.
@@ -65,8 +65,8 @@ Any static file server works; ES modules need `http://`, not `file://`.
 ## Tests
 
 ```bash
-npm test                          # 45 unit tests: core logic, many sheets, colour, voice text, smart order, Sarvam requests and reply checks (Node 20+)
-python3 tests/e2e.py http://localhost:8080/   # browser walkthrough of every option (needs Playwright)
+npm test                          # 47 unit tests: core logic, many sheets, colour, voice text, smart order, Sarvam requests and reply checks (Node 20+)
+CHROME_PATH=/path/to/chrome python3 tests/e2e.py http://localhost:8080/   # browser walkthrough of every option (needs Python Playwright; CHROME_PATH is optional)
 ```
 
 The unit tests cover time formatting (12 AM / 12 PM), sorting, validation, the schedule merge and per-artist filter, late-call warnings, the paste parser, the AI request and reply checks (invented times dropped, rewritten text replaced, Malayalam name matching, error messages), share link encoding, Malayalam round trips through storage, recovery from corrupt saved data, Malayalam time words, and the Sarvam speech request (language detection, key terms). The browser test runs every feature at 390 px and 1440 px, including the beckoning launch, the tab order, many sheets, sheet colour, the printed layout, voice through Sarvam (Chrome’s fake microphone plays `tests/fixtures/voice-en-ml.wav`: an English scene, a pause, a Malayalam scene) and through the browser’s own speech recogniser, smart order, and the AI reader against a mocked Sarvam API, and checks layout and horizontal overflow at 360, 430, 768, 1024, 1280 and 1920 px.
@@ -96,6 +96,15 @@ Routing uses the URL hash (`#/sheets`, `#/day`, `#/scenes`, `#/cast`, `#/sheet`,
 ## Design
 
 Colors come from the logo: the parchment (`#FCEFD9`) and the hand’s burnt orange (`#B4461A`). Scenes are marked in amber, artist calls in teal and crew calls in brown, the same three colors in the list, the day view and the editor. Latin text is set in [Bricolage Grotesque](https://fonts.google.com/specimen/Bricolage+Grotesque) and Malayalam in [Manjari](https://smc.org.in/fonts/manjari) by Santhosh Thottingal (both SIL Open Font License). Icons are from [Lucide](https://lucide.dev) (ISC licence). Motion respects `prefers-reduced-motion`.
+
+## Security
+
+- **Content-Security-Policy** (in `index.html`): only Evide's own scripts, styles, fonts and images load; the only outside address the page may call is `https://api.sarvam.ai`; no plugins, no `<base>` changes, no form posts. GitHub Pages cannot send headers, so the policy is a `<meta>` tag and `frame-ancestors` (blocking framing) is not available.
+- **No referrer** is sent when leaving the site, and share links keep the sheet in the `#` part of the URL, which browsers never send to a server.
+- **Everything shown is escaped**: names, scenes and notes typed in, read from a share link or returned by the AI go through `esc()` in `js/app.js` before they reach the page. Colours are checked as hex, times as `HH:mm`, INT/EXT and DAY/NIGHT against fixed lists (`normalizeState` in `js/core.js`).
+- **Share links are capped**: at most 24,000 characters, and decompression stops at 400 KB, so a small link cannot inflate into a huge one.
+- **Undo** only applies to the sheet it was made on; switching sheets or a change from another tab removes it.
+- **The AI key is public** once published (see above). The publish workflow passes the GitHub token through an environment variable and checks out without keeping credentials.
 
 ## Notes and limits
 

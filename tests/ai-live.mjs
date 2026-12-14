@@ -30,5 +30,5 @@ for (const file of process.argv.slice(2)) {
   const res = await C.transcribeAudio({ blob, key, keyterms: C.speechKeyterms(st), filename: `speech.${ext}` });
   const line = C.normalizeSpoken(res.text);
   const scene = C.parseSceneLine(line);
-  console.log(`\n${file}: ${C.languageName(res.language) || 'unknown language'} (${res.probability ?? '?'}) in ${Date.now() - t0} ms\n  heard: ${res.text}\n  line:  ${line}\n  scene: ${scene.number || '-'} ${scene.time || '--:--'} ${scene.description}`);
+  console.log(`\n${file}: ${res.language || 'unknown language'} (${res.probability ?? '?'}) in ${Date.now() - t0} ms\n  heard: ${res.text}\n  line:  ${line}\n  scene: ${scene.number || '-'} ${scene.time || '--:--'} ${scene.description}`);
 }

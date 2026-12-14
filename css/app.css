@@ -667,8 +667,7 @@ button.ge:hover { box-shadow: 0 6px 16px -8px rgba(74, 38, 14, .4); filter: satu
 .control.has-icon input { padding-left: 40px; }
 .row-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 .row-2 > .is-narrow { min-width: 0; }
-.row-loc { grid-template-columns: minmax(0, 1fr) 128px; }
-@media (max-width: 380px) { .row-2, .row-loc { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 380px) { .row-2 { grid-template-columns: minmax(0, 1fr); } }
 .dupe:empty { display: none; }
 .dupe { color: var(--amber-800); }
 .more { border: 1px solid var(--line-200); border-radius: var(--r-md); background: #FFFCF7; }
@@ -694,7 +693,6 @@ button.ge:hover { box-shadow: 0 6px 16px -8px rgba(74, 38, 14, .4); filter: satu
 .menu-item strong { font-weight: 600; }
 .menu-item > span > span { font-size: 14px; color: var(--ink-600); }
 .menu-item.is-danger > .i, .menu-item.is-danger strong { color: var(--danger-700); }
-.menu-foot { font-size: 13px; color: var(--ink-500); padding: 4px 12px 4px; }
 
 /* share */
 .inline-warn { display: flex; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--amber-100); color: var(--amber-800); font-size: 14px; }
@@ -872,10 +870,8 @@ button.ge:hover { box-shadow: 0 6px 16px -8px rgba(74, 38, 14, .4); filter: satu
 @keyframes blink { to { opacity: .3; } }
 .voice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; line-height: 1.35; }
 .voice-text strong { font-size: 13px; }
-.voice-live { color: var(--ink-600); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.35em; }
-/* the dot swells with the voice level; while the last words are being read it turns into a quiet spinner-like pulse */
+/* the dot swells with the voice level */
 .voice-bar .voice-dot { transform: scale(calc(1 + var(--lvl, 0) * .7)); transition: transform .08s linear; }
-.voice-bar.is-busy .voice-dot { background: var(--brand-600); animation: blink .6s ease-in-out infinite alternate; transform: none; }
 .res-tag { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--brand-700); background: var(--brand-100); vertical-align: 1px; }
 .plan { margin-top: 12px; padding: 14px; border-radius: 14px; background: var(--brand-50); border: 1px solid color-mix(in srgb, var(--brand-600) 18%, transparent); display: flex; flex-direction: column; gap: 8px; }
 .plan-title { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--brand-700); }

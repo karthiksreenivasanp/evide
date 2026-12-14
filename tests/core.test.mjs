@@ -70,7 +70,7 @@ test('Malayalam, English and Manglish survive a storage round trip', () => {
   const storage = { getItem: k => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
   const st = C.demoState();
   st.scenes[0].description = 'Ravi veettil ethunnu — ഏറെ നാളുകൾക്കുശേഷം.';
-  assert.equal(C.saveState(storage, st), true);
+  storage.setItem(C.STORAGE_KEY, JSON.stringify(st));
   const back = C.loadState(storage);
   assert.equal(back.status, 'ok');
   assert.equal(back.state.scenes[0].description, 'Ravi veettil ethunnu — ഏറെ നാളുകൾക്കുശേഷം.');
@@ -287,7 +287,6 @@ test('speech goes to Sarvam with language detection and the sheet names as key t
   assert.deepEqual(JSON.parse(fd.get('keyterms')), ['Tovino Thomas', 'Jaison']);
   assert.equal(fd.get('file').size, 3);
   assert.deepEqual(res, { text: 'സീൻ 31, രാവിലെ 11:30', language: 'ml-IN', probability: 0.98 });
-  assert.equal(C.languageName(res.language), 'Malayalam');
   await assert.rejects(C.transcribeAudio({ blob, key: 'k', fetchImpl: fakeFetch(429, {}) }), e => /AI is busy/.test(C.aiErrorMessage(e)));
 });
 
@@ -316,3 +315,20 @@ test('times said in Malayalam pick morning or evening from the word before them'
   assert.deepEqual([en.number, en.time, en.setting, en.storyTime, en.description], ['23', '09:30', 'EXT', 'DAY', 'Jaison runs along the river.'], 'what Sarvam writes for spoken English');
 });
 
+
+test('a share link that inflates past the size limit is refused without inflating it all', async () => {
+  const huge = new TextEncoder().encode(JSON.stringify({ v: 1, d: [], c: [], s: [], pad: 'x'.repeat(5_000_000) }));
+  const reader = new Blob([huge]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  const small = new Uint8Array(await new Response(reader).arrayBuffer());
+  let bin = '';
+  for (const b of small) bin += String.fromCharCode(b);
+  const token = 'z.' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  assert.ok(token.length < C.MAX_SHARE_TOKEN, 'the link itself is short');
+  await assert.rejects(C.decodeShare(token), /too large/);
+});
+
+test('cast matching ignores AI names that are not text', () => {
+  const cast = [{ id: 'a', name: 'Tovino Thomas', character: 'ജെയ്സൺ / Jaison' }];
+  assert.deepEqual(C.matchCast(['Jaison', 42, null, { x: 1 }], cast).ids, ['a']);
+  assert.deepEqual(C.matchCast('Jaison', cast), { ids: [], unknown: [] });
+});

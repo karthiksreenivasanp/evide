@@ -34,11 +34,12 @@ const loaded = C.loadLibrary(store);
 let lib = loaded.lib;
 let state = C.activeSheet(lib)?.state || C.emptyState();
 let ui = (() => { try { return { view: 'list', ...JSON.parse(store.getItem(UI_KEY) || '{}') }; } catch { return { view: 'list' }; } })();
-// The AI key never reaches the browser: requests go to a small server that holds it (see worker/).
+// AI settings from js/config.js. A key set there is readable by anyone who opens the site;
+// to keep it private, point aiBase at a small server of your own that adds the key.
 const aiBase = () => String(CONFIG.aiBase || '').trim().replace(/\/+$/, '') || C.SARVAM_BASE;
 const aiKey = () => String(CONFIG.aiKey || '').trim();
 const aiReady = () => !!(aiKey() || String(CONFIG.aiBase || '').trim());
-try { store.removeItem('evide:ai'); } catch { /* older builds kept a key here; remove it */ }
+try { store.removeItem('evide:ai'); } catch { /* ignore */ } // older builds kept an AI key here; never keep it
 let route = { name: 'day' };
 let personId = null;
 let shared = null;
@@ -49,10 +50,10 @@ let tabChanged = false;
 
 // The finished call sheet comes first: it is the tab people open on set, so it sits at the bottom left.
 const NAV = [
-  { id: 'sheet', label: 'Call sheet', short: 'Sheet', ml: 'കോൾ ഷീറ്റ്', icon: 'scroll-text' },
-  { id: 'day', label: 'Day', ml: 'ദിവസം', icon: 'calendar' },
-  { id: 'scenes', label: 'Scenes', ml: 'സീനുകൾ', icon: 'clapperboard', count: () => state.scenes.length },
-  { id: 'cast', label: 'Cast', ml: 'അഭിനേതാക്കൾ', icon: 'users-round', count: () => state.cast.length }
+  { id: 'sheet', label: 'Call sheet', short: 'Sheet', icon: 'scroll-text' },
+  { id: 'day', label: 'Day', icon: 'calendar' },
+  { id: 'scenes', label: 'Scenes', icon: 'clapperboard', count: () => state.scenes.length },
+  { id: 'cast', label: 'Cast', icon: 'users-round', count: () => state.cast.length }
 ];
 const ROUTE_NAMES = [...NAV.map(n => n.id), 'sheets', 'trash'];
 
@@ -101,6 +102,7 @@ function commit(mutate, { debounce = false, render = true, highlight = null, mes
   mutate(state);
   state = C.normalizeState(state);
   persist(debounce);
+  const sheetId = lib.activeId;
   if (render) {
     renderAll();
     const after = $('#main [data-flip]');
@@ -109,12 +111,14 @@ function commit(mutate, { debounce = false, render = true, highlight = null, mes
     renderChrome();
     renderPreview();
   }
-  if (message) toast(message, undoable ? { actionLabel: 'Undo', onAction: () => restore(before) } : {});
+  if (message) toast(message, undoable ? { actionLabel: 'Undo', onAction: () => restore(before, sheetId) } : {});
   return before;
 }
 
-function restore(prev, message = 'Change undone') {
+function restore(prev, sheetId) {
   dismissUndoToasts();
+  // The Undo belongs to the sheet it was made on; never write it over another sheet.
+  if (sheetId && sheetId !== lib.activeId) return;
   const list = $('#main [data-flip]');
   const rects = list ? captureRects(list) : null;
   state = C.normalizeState(prev);
@@ -122,7 +126,7 @@ function restore(prev, message = 'Change undone') {
   renderAll();
   const after = $('#main [data-flip]');
   if (after && rects) playFlip(after, rects, null);
-  toast(message);
+  toast('Change undone');
 }
 
 /* ============ motion ============ */
@@ -334,7 +338,7 @@ function renderSaveStatus(pulse) {
 }
 
 /* ============ render: main views ============ */
-function vhead(title, ml, sub, actions = '') {
+function vhead(title, sub = '', actions = '') {
   return `<header class="vh">
     <div class="vh-text"><h1 class="vh-title">${title}</h1>${sub ? `<p class="vh-sub">${sub}</p>` : ''}</div>
     ${actions ? `<div class="vh-actions">${actions}</div>` : ''}
@@ -451,7 +455,7 @@ function viewDay() {
     </div>`;
   };
   return `<div class="view view-day">
-    ${vhead('Shoot day', '', 'What the whole unit needs first')}
+    ${vhead('Shoot day', 'What the whole unit needs first')}
     ${readinessHTML()}
     <form class="day-form" id="day-form" novalidate autocomplete="off">
       ${DAY_GROUPS.map(g => `<section class="props-sec" aria-labelledby="g-${g.id}"><h2 class="props-h" id="g-${g.id}">${g.title}</h2><div class="props">${g.fields.map(field).join('')}</div></section>`).join('')}
@@ -548,12 +552,12 @@ function viewSheets() {
   const list = all.filter(match);
   const actions = `<span class="wide-only">${btn('New call sheet', 'plus', 'data-action="new-sheet"', 'primary')}</span>`;
   if (!all.length) {
-    return `<div class="view view-sheets">${vhead('Call sheets', '', '', actions)}
+    return `<div class="view view-sheets">${vhead('Call sheets', '', actions)}
       ${emptyState('files', 'No call sheets', 'Start a new sheet for your next shoot day. Deleted sheets are in Trash.', btn('New call sheet', 'plus', 'data-action="new-sheet"', 'primary'))}
       ${trashRow()}</div>`;
   }
   return `<div class="view view-sheets">
-    ${vhead('Call sheets', '', `${plural(all.length, 'sheet', 'sheets')} on this device, last edited first. Press and hold a sheet for more.`, actions)}
+    ${vhead('Call sheets', `${plural(all.length, 'sheet', 'sheets')} on this device, last edited first. Press and hold a sheet for more.`, actions)}
     ${all.length > 3 ? `<div class="search"><label class="sr-only" for="sheet-q">Search call sheets</label>${icon('search', 18)}<input id="sheet-q" type="search" placeholder="Search by title, day, date or place" value="${esc(ui.sheetQuery || '')}" autocomplete="off"></div>` : ''}
     ${list.length ? `<ol class="cards sheet-list" data-flip aria-label="Call sheets">${list.map(x => {
       const st = x.state, d = st.day;
@@ -579,11 +583,11 @@ function viewTrash() {
   const now = new Date();
   const actions = items.length ? btn('Empty Trash', 'trash-2', 'data-action="empty-trash"', 'danger') : '';
   if (!items.length) {
-    return `<div class="view view-trash">${vhead('Trash', '', '')}
+    return `<div class="view view-trash">${vhead('Trash')}
       ${emptyState('trash-2', 'Trash is empty', `Deleted call sheets stay here for ${C.TRASH_DAYS} days, then they are removed for good.`, btn('All call sheets', 'files', 'data-action="go-sheets"'))}</div>`;
   }
   return `<div class="view view-trash">
-    ${vhead('Trash', '', `Sheets here are removed for good ${C.TRASH_DAYS} days after you delete them.`, actions)}
+    ${vhead('Trash', `Sheets here are removed for good ${C.TRASH_DAYS} days after you delete them.`, actions)}
     <ol class="cards sheet-list" data-flip aria-label="Deleted call sheets">${items.map(x => {
       const t = C.splitTitle(x.state.day.title);
       const left = C.trashDaysLeft(x.deletedAt, now);
@@ -607,6 +611,7 @@ function bindSheets() {
   if (!q) return;
   q.addEventListener('input', () => {
     ui.sheetQuery = q.value;
+    saveUi();
     const pos = q.selectionStart;
     renderMain();
     const again = $('#sheet-q');
@@ -630,6 +635,7 @@ function openSheetById(id, { to = null } = {}) {
   if (!target) { go(to || 'sheet'); return; }
   flushSave();
   if (lib.activeId !== id) {
+    dismissUndoToasts();
     lib.activeId = id;
     state = target.state;
     personId = null;
@@ -638,12 +644,12 @@ function openSheetById(id, { to = null } = {}) {
   go(to || (C.dayIsReady(state.day) ? 'sheet' : 'day'));
 }
 
-async function newSheet({ from = null, copy = null, demo = false, message = 'New call sheet' } = {}) {
+async function newSheet({ from = null, copy = null, message = 'New call sheet' } = {}) {
   if (dlg().open) await closeSheet();
   const snap = sheetSnapshot();
   if (lib.sheets.length || hasData()) syncActive();
   const now = new Date().toISOString();
-  const st = demo ? C.demoState() : copy ? C.copySheetState(copy) : C.newSheetState(from);
+  const st = copy ? C.copySheetState(copy) : C.newSheetState(from);
   const sh = { id: C.uid(), createdAt: now, updatedAt: now, state: st };
   lib.sheets.push(sh);
   lib.activeId = sh.id;
@@ -651,8 +657,8 @@ async function newSheet({ from = null, copy = null, demo = false, message = 'New
   personId = null;
   const ok = C.saveLibrary(store, lib);
   if (!ok) toast('Couldn’t save on this device. Storage may be full or blocked.', { tone: 'danger' });
-  go(demo || copy ? 'sheet' : 'day');
-  if (demo || copy) cascade($('#main'));
+  go(copy ? 'sheet' : 'day');
+  if (copy) cascade($('#main'));
   toast(message, { actionLabel: 'Undo', onAction: () => restoreSnapshot(snap, 'Sheet removed') });
 }
 
@@ -705,8 +711,9 @@ async function deleteSheet(id, { fromOpen = false } = {}) {
 }
 
 async function restoreFromTrash(id) {
+  if (!(lib.trash || []).some(x => x.id === id)) return;
+  flushSave();
   const el = $(`#main [data-key="${CSS.escape(id)}"]`);
-  const snap = sheetSnapshot();
   if (el) await animateCollapse(el);
   const sh = C.restoreSheet(lib, id);
   if (!sh) return;
@@ -715,7 +722,6 @@ async function restoreFromTrash(id) {
   renderAll();
   const t = C.splitTitle(sh.state.day.title).main || 'Untitled sheet';
   toast(`${t} restored`, { actionLabel: 'Open', onAction: () => { dismissUndoToasts(); openSheetById(sh.id); } });
-  void snap;
 }
 
 async function purgeFromTrash(id) {
@@ -765,10 +771,10 @@ function viewScenes() {
   const warn = C.sceneWarnings(state);
   const actions = btn('Paste list', 'clipboard-paste', 'data-action="paste"') + `<span class="wide-only">${btn('Add scene', 'plus', 'data-action="add-scene"', 'primary')}</span>`;
   if (!scenes.length) {
-    return `<div class="view">${vhead('Scenes', '', 'Sorted by shooting time', actions)}
+    return `<div class="view">${vhead('Scenes', 'Sorted by shooting time', actions)}
       ${emptyState('clapperboard', 'No scenes yet', 'Add the scenes you are shooting today, or paste them from your one-line order.', btn('Add scene', 'plus', 'data-action="add-scene"', 'primary') + btn('Paste list', 'clipboard-paste', 'data-action="paste"'))}</div>`;
   }
-  return `<div class="view">${vhead('Scenes', '', 'Sorted by shooting time', actions)}
+  return `<div class="view">${vhead('Scenes', 'Sorted by shooting time', actions)}
     <ol class="cards" data-flip aria-label="Scenes in shooting order">
       ${scenes.map(s => {
         const cast = C.castNames(state, s.castIds);
@@ -788,10 +794,10 @@ function viewCast() {
   const warn = C.castWarnings(state);
   const actions = `<span class="wide-only">${btn('Add cast', 'plus', 'data-action="add-cast"', 'primary')}</span>`;
   if (!cast.length) {
-    return `<div class="view">${vhead('Cast', '', 'Sorted by call time', actions)}
+    return `<div class="view">${vhead('Cast', 'Sorted by call time', actions)}
       ${emptyState('users-round', 'No cast yet', 'Add each artist with the character they play and when they report.', btn('Add cast', 'plus', 'data-action="add-cast"', 'primary'))}</div>`;
   }
-  return `<div class="view">${vhead('Cast', '', 'Sorted by call time', actions)}
+  return `<div class="view">${vhead('Cast', 'Sorted by call time', actions)}
     <ol class="cards" data-flip aria-label="Cast in call order">
       ${cast.map(c => {
         const scenes = C.scenesForCast(state, c.id);
@@ -1705,6 +1711,7 @@ function openPaste({ draft = '' } = {}) {
 }
 
 /* ---------- share ---------- */
+const SHARE_HINT = 'The link is a snapshot. If you change the sheet later, send a new link.';
 function shareUrl(token) {
   return `${location.origin}${location.pathname}#/s/${token}`;
 }
@@ -1728,7 +1735,7 @@ async function openShare() {
         <button type="button" class="share-opt" data-print>${icon('printer', 22)}<span>Print or save PDF</span></button>
       </div>
       ${hasNotes ? `<label class="toggle"><input type="checkbox" data-notes><span class="toggle-ui" aria-hidden="true"></span><span><strong>Include preparation notes</strong><span class="hint">Off by default. Notes stay on this device unless you turn this on.</span></span></label>` : ''}
-      <p class="hint share-hint">${icon('info', 16)}<span>The link is a snapshot. If you change the sheet later, send a new link.</span></p>`,
+      <p class="hint share-hint">${icon('info', 16)}<span>${SHARE_HINT}</span></p>`,
     onMount: async sh => {
       const input = $('#share-url', sh);
       const build = async () => {
@@ -1736,8 +1743,9 @@ async function openShare() {
           const token = await C.encodeShare(st, { includeNotes });
           url = shareUrl(token);
           input.value = url;
-          if (url.length > 8000) $('.share-hint span', sh).textContent = 'This link is long. WhatsApp and most apps handle it, but some may cut it. Copy works best.';
+          $('.share-hint span', sh).textContent = url.length > 8000 ? 'This link is long. WhatsApp and most apps handle it, but some may cut it. Copy works best.' : SHARE_HINT;
         } catch {
+          url = '';
           input.value = 'Could not make a link in this browser.';
         }
       };
@@ -1921,11 +1929,9 @@ document.addEventListener('click', e => {
     case 'purge-sheet': purgeFromTrash(id); break;
     case 'empty-trash': emptyTrashNow(); break;
     case 'go-sheets': go('sheets'); break;
-    case 'demo': newSheet({ demo: true, message: 'Demo sheet added' }); break;
     case 'save-copy': saveSharedCopy(); break;
     case 'new-sheet': newSheet(); break;
     case 'open-sheet': if (!a.closest('.is-dragging-card')) openSheetById(id); break;
-    case 'sheet-menu': openSheetMenu(id); break;
     case 'clear-search': ui.sheetQuery = ''; saveUi(); renderMain(); break;
     case 'color': setSheetColor(a.dataset.hex); break;
     case 'person': {
@@ -1981,6 +1987,7 @@ window.addEventListener('storage', e => {
   if (e.key !== C.LIBRARY_KEY) return;
   const next = C.loadLibrary(store);
   if (next.status !== 'ok' && next.status !== 'cleared') return;
+  dismissUndoToasts();
   const keep = lib.activeId;
   lib = next.lib;
   if (lib.sheets.some(x => x.id === keep)) lib.activeId = keep;
@@ -2042,6 +2049,7 @@ function boot() {
   // Someone opening a shared link sees that sheet; their own Evide gets the demo when they go to it.
   if (loaded.status === 'empty') pendingDemo = true;
   if (loaded.status === 'migrated') writeLibrary({ touch: false });
+  else if (loaded.purged) C.saveLibrary(store, lib);
   if (pendingDemo && !location.hash.startsWith('#/s/')) useDemoOnce();
   if (!location.hash) history.replaceState(null, '', '#/' + homeRoute());
   route = { name: '' };

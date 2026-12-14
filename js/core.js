@@ -56,10 +56,6 @@ export function formatTime12(value) {
   return parts ? `${parts.time} ${parts.period}` : '';
 }
 
-/**
- * Find a clock time inside free text. Returns { value: 'HH:mm', index, length } or null.
- * Accepts "8:30 AM", "8.30am", "2 PM", "2pm", "14:00", "14.30".
- */
 // Words said or written before a clock time that tell morning from evening, in Malayalam and English.
 const PERIOD_RE = /(രാവിലെ|പുലർച്ചെ|പുലർച്ച|ഉച്ചയ്ക്ക്|ഉച്ചക്ക്|ഉച്ചയ്|ഉച്ച|പകൽ|വൈകുന്നേരം|വൈകിട്ട്|വൈകീട്ട്|സന്ധ്യയ്ക്ക്|സന്ധ്യക്ക്|രാത്രി|early morning|morning|noon|afternoon|evening|night)[\s,:-]*$/i;
 function applyPeriod(h, word) {
@@ -72,6 +68,10 @@ function applyPeriod(h, word) {
   return h;
 }
 
+/**
+ * Find a clock time inside free text. Returns { value: 'HH:mm', index, length } or null.
+ * Accepts "8:30 AM", "8.30am", "2 PM", "2pm", "14:00", "14.30", "രാവിലെ 11:30".
+ */
 export function findTimeInText(text) {
   const s = String(text || '');
   const twelve = /(^|[^\d:.])(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s*m\b\.?/i;
@@ -105,12 +105,6 @@ export function findTimeInText(text) {
     return { value: fromMinutes(h * 60 + min), index: start, length: end - start };
   }
   return null;
-}
-export function parseLooseTime(text) {
-  const t = String(text || '').trim();
-  if (isValidTime(t)) return t;
-  const found = findTimeInText(t);
-  return found ? found.value : null;
 }
 
 /* ---------- dates ---------- */
@@ -528,12 +522,6 @@ export const SARVAM_BASE = 'https://api.sarvam.ai';
 export const AI_MODEL = 'sarvam-105b';
 export const STT_MODEL = 'saaras:v4';
 
-export const LANGUAGES = {
-  'ml-IN': 'Malayalam', 'en-IN': 'English', 'hi-IN': 'Hindi', 'ta-IN': 'Tamil', 'te-IN': 'Telugu', 'kn-IN': 'Kannada',
-  'bn-IN': 'Bengali', 'mr-IN': 'Marathi', 'gu-IN': 'Gujarati', 'pa-IN': 'Punjabi', 'od-IN': 'Odia'
-};
-export const languageName = code => LANGUAGES[code] || (code ? String(code) : '');
-
 const nullable = (type, extra = {}) => ({ type: [type, 'null'], ...extra });
 export const AI_SCHEMA = {
   type: 'object',
@@ -630,22 +618,23 @@ export function matchCast(names, cast) {
     return [...new Set([...parts, ...words].map(stem))];
   };
   const table = cast.map(c => ({ id: c.id, keys: keysFor(c) }));
-  for (const raw of names || []) {
+  for (const name of Array.isArray(names) ? names : []) {
+    const raw = String(name ?? '').trim().slice(0, 120);
     const n = stem(fold(raw));
     if (!n) continue;
     const hit = table.find(t => t.keys.some(k => k === n || (k.length >= 3 && (n.startsWith(k) || k.startsWith(n) && n.length >= 3))));
-    if (hit) { if (!ids.includes(hit.id)) ids.push(hit.id); } else if (!unknown.includes(raw.trim())) unknown.push(raw.trim());
+    if (hit) { if (!ids.includes(hit.id)) ids.push(hit.id); } else if (!unknown.includes(raw)) unknown.push(raw);
   }
   return { ids, unknown };
 }
+
+const SETTING_HINT = /\b(?:int|ext|interior|exterior|inside|outside|indoors?|outdoors?)\b|അകത്ത്|പുറത്ത്|അകത്ത|പുറത്ത/i;
+const STORY_HINT = /\b(?:day|night|morning|evening|noon|afternoon|dawn|dusk|sunset|sunrise)\b|പകൽ|രാത്രി|രാവിലെ|ഉച്ച|വൈകുന്നേരം|വൈകിട്ട്|സന്ധ്യ|പുലർച്ച/i;
 
 /**
  * Turn the model's JSON into rows, checking it against the pasted text:
  * a time is kept only if it is written on that line, and wording is kept only if it was copied, not rewritten.
  */
-const SETTING_HINT = /\b(?:int|ext|interior|exterior|inside|outside|indoors?|outdoors?)\b|അകത്ത്|പുറത്ത്|അകത്ത|പുറത്ത/i;
-const STORY_HINT = /\b(?:day|night|morning|evening|noon|afternoon|dawn|dusk|sunset|sunrise)\b|പകൽ|രാത്രി|രാവിലെ|ഉച്ച|വൈകുന്നേരം|വൈകിട്ട്|സന്ധ്യ|പുലർച്ച/i;
-
 export function rowsFromAi(result, text, cast = []) {
   const lines = aiLines(text);
   const items = new Map();
@@ -791,6 +780,7 @@ export async function transcribeAudio({ blob, key = '', keyterms = [], base = SA
 }
 
 /* ---------- storage ---------- */
+/** Reads the single-sheet save of Evide v1 (key evide:v1), so it can be moved into the library. */
 export function loadState(storage) {
   let raw = null;
   try { raw = storage.getItem(STORAGE_KEY); } catch { return { state: emptyState(), status: 'unavailable' }; }
@@ -800,15 +790,6 @@ export function loadState(storage) {
   } catch {
     try { storage.setItem(`${STORAGE_KEY}:corrupt-${Date.now()}`, raw); } catch { /* ignore */ }
     return { state: emptyState(), status: 'corrupt' };
-  }
-}
-
-export function saveState(storage, state) {
-  try {
-    storage.setItem(STORAGE_KEY, JSON.stringify({ ...state, v: SCHEMA_VERSION, savedAt: new Date().toISOString() }));
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -1168,9 +1149,24 @@ function b64urlToBytes(str) {
   return out;
 }
 
-async function pipe(bytes, Stream, format) {
-  const s = new Blob([bytes]).stream().pipeThrough(new Stream(format));
-  return new Uint8Array(await new Response(s).arrayBuffer());
+const MAX_SHARE_BYTES = 400000;
+
+async function pipe(bytes, Stream, format, limit = Infinity) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new Stream(format)).getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    // A small link can inflate to many megabytes; stop reading as soon as it is too large.
+    if (size > limit) { await reader.cancel(); throw new RangeError('too-large'); }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
 }
 
 /** Only the fields a crew member needs. Preparation notes are opt-in. */
@@ -1221,11 +1217,13 @@ export async function decodeShare(token) {
   try { bytes = b64urlToBytes(body); } catch { throw new Error('This link is damaged.'); }
   if (kind === 'z.') {
     if (typeof DecompressionStream !== 'function') throw new Error('This browser can’t open compressed links. Try Chrome, Safari or Firefox.');
-    try { bytes = await pipe(bytes, DecompressionStream, 'deflate-raw'); } catch { throw new Error('This link is damaged.'); }
+    try { bytes = await pipe(bytes, DecompressionStream, 'deflate-raw', MAX_SHARE_BYTES); } catch (e) {
+      throw new Error(e instanceof RangeError ? 'This link is too large to open.' : 'This link is damaged.');
+    }
   } else if (kind !== 'j.') {
     throw new Error('This link is damaged.');
   }
-  if (bytes.length > 400000) throw new Error('This link is too large to open.');
+  if (bytes.length > MAX_SHARE_BYTES) throw new Error('This link is too large to open.');
   let payload;
   try { payload = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error('This link is damaged.'); }
   try { return stateFromPayload(payload); } catch { throw new Error('This link isn’t an Evide call sheet.'); }

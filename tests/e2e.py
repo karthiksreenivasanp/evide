@@ -90,7 +90,7 @@ async def add_scene(page, wide, number, time, desc, more=None):
 
 async def flow(browser, name, vp, mobile):
     wide = vp['width'] >= 960
-    ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, bypass_csp=True)
     await no_ai(ctx)
     await ctx.grant_permissions(['clipboard-read', 'clipboard-write', 'microphone'], origin=URL.rstrip('/'))
     page = await ctx.new_page()
@@ -390,7 +390,7 @@ async def flow(browser, name, vp, mobile):
     await page.emulate_media(media='screen')
 
     # shared link in a fresh browser
-    ctx2 = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    ctx2 = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, bypass_csp=True)
     await no_ai(ctx2)
     p2 = await ctx2.new_page()
     p2.on('pageerror', lambda e: errors.append(f'{name} shared pageerror: {e}'))
@@ -670,7 +670,7 @@ async def flow(browser, name, vp, mobile):
     await ctx.close()
 
 async def layout_pass(browser, name, vp, mobile):
-    ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, bypass_csp=True)
     await no_ai(ctx)
     page = await ctx.new_page()
     page.on('pageerror', lambda e: errors.append(f'{name} pageerror: {e}'))
@@ -705,6 +705,23 @@ async def main():
         await page.goto(URL); await page.wait_for_timeout(800)
         ok('reduced motion: no launch overlay', await page.locator('#intro').count() == 0 or not await page.is_visible('#intro'))
         ok('reduced motion: sheet renders', await page.locator('#main .schedule > li').count() == 15)
+        await ctx.close()
+        # Content Security Policy: the app runs under its own CSP with nothing blocked
+        ctx = await browser.new_context(viewport={'width': 1440, 'height': 900}, reduced_motion='reduce')
+        await no_ai(ctx)
+        page = await ctx.new_page()
+        csp = []
+        page.on('console', lambda m: csp.append(m.text) if 'Content Security Policy' in m.text else None)
+        page.on('pageerror', lambda e: errors.append(f'csp pageerror: {e}'))
+        await page.goto(URL); await page.wait_for_timeout(600)
+        for route in ['#/day', '#/scenes', '#/cast', '#/sheets', '#/trash', '#/sheet']:
+            await page.goto(URL + route); await page.wait_for_timeout(250)
+        await page.click('#main [data-action=share]'); await page.wait_for_timeout(500)
+        link = await page.input_value('#share-url')
+        await page.keyboard.press('Escape'); await page.wait_for_timeout(300)
+        await page.goto(link); await page.wait_for_timeout(500)
+        ok('csp: shared link opens under the CSP', await page.locator('.shared-banner').count() == 1)
+        ok('csp: nothing blocked by the Content Security Policy', not csp, '; '.join(csp)[:300])
         await ctx.close()
         await browser.close()
     passed = sum(1 for r in results if r[0])
