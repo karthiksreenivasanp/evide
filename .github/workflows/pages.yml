@@ -32,6 +32,28 @@ jobs:
           mkdir _site
           git archive HEAD | tar -x -C _site
 
+      # The key comes from the SARVAM_API_KEY repository secret and goes only into the published copy of js/config.js,
+      # never into the source. A static site cannot hide it: anyone who opens the site can read it.
+      - name: Add the AI key from the repository secret
+        env:
+          SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+        run: |
+          if [ -z "${SARVAM_API_KEY}" ]; then
+            echo "No SARVAM_API_KEY secret: the site reads scene lists on the device and uses the browser's voice typing."
+            exit 0
+          fi
+          node -e '
+            const fs = require("fs");
+            const p = "_site/js/config.js";
+            const k = process.env.SARVAM_API_KEY.trim();
+            if (!/^[A-Za-z0-9_-]+$/.test(k)) { console.error("SARVAM_API_KEY has characters a Sarvam key does not have."); process.exit(1); }
+            const s = fs.readFileSync(p, "utf8");
+            const out = s.replace("aiKey: \x27\x27", "aiKey: " + JSON.stringify(k));
+            if (out === s) { console.error("js/config.js has no empty aiKey to fill."); process.exit(1); }
+            fs.writeFileSync(p, out);
+            console.log("AI key added to the published js/config.js.");
+          '
+
       - name: Publish to gh-pages
         run: |
           set -euo pipefail

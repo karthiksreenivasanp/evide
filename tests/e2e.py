@@ -11,6 +11,14 @@ import os
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'screenshots') + os.sep
 os.makedirs(OUT, exist_ok=True)
 CHROME = os.environ.get('CHROME_PATH')
+
+async def no_ai(ctx):
+    # The published site may carry a real AI key. Tests run without it unless a test mocks the AI itself,
+    # so they never spend real AI calls and the on-device reader is what they check.
+    async def blank(route):
+        await route.fulfill(status=200, content_type='text/javascript', body="export const CONFIG = { aiBase: '', aiKey: '' };")
+    await ctx.route('**/js/config.js', blank)
+
 VOICE_WAV = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'voice-en-ml.wav')
 SEG_OUT = os.environ.get('EVIDE_SEG_OUT', '')  # e.g. /tmp/seg{i}.webm: keeps the first two recorded pieces, for a check against the real service
 results = []
@@ -83,6 +91,7 @@ async def add_scene(page, wide, number, time, desc, more=None):
 async def flow(browser, name, vp, mobile):
     wide = vp['width'] >= 960
     ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    await no_ai(ctx)
     await ctx.grant_permissions(['clipboard-read', 'clipboard-write', 'microphone'], origin=URL.rstrip('/'))
     page = await ctx.new_page()
     # The 503 from the deliberately failing AI mock is expected; anything else is a failure.
@@ -382,6 +391,7 @@ async def flow(browser, name, vp, mobile):
 
     # shared link in a fresh browser
     ctx2 = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    await no_ai(ctx2)
     p2 = await ctx2.new_page()
     p2.on('pageerror', lambda e: errors.append(f'{name} shared pageerror: {e}'))
     await p2.add_init_script('window.print = () => {};')
@@ -661,6 +671,7 @@ async def flow(browser, name, vp, mobile):
 
 async def layout_pass(browser, name, vp, mobile):
     ctx = await browser.new_context(viewport=vp, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile)
+    await no_ai(ctx)
     page = await ctx.new_page()
     page.on('pageerror', lambda e: errors.append(f'{name} pageerror: {e}'))
     await page.goto(URL); await page.wait_for_selector('#intro', state='detached', timeout=5000); await page.wait_for_timeout(1200)
@@ -689,6 +700,7 @@ async def main():
             await layout_pass(browser, nm, vp, mob)
         # reduced motion
         ctx = await browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
+        await no_ai(ctx)
         page = await ctx.new_page(); page.on('pageerror', lambda e: errors.append(f'reduced pageerror: {e}'))
         await page.goto(URL); await page.wait_for_timeout(800)
         ok('reduced motion: no launch overlay', await page.locator('#intro').count() == 0 or not await page.is_visible('#intro'))

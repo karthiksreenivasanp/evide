@@ -47,7 +47,8 @@ The app opens with a sample day already filled in, built from public details of 
 - **Scene lists:** `sarvam-105b` through Sarvam’s chat API, strict JSON schema, temperature 0, reasoning off (faster, and in testing its low-effort reasoning ran past the token limit). The app never shows a provider name.
 - **Voice:** `saaras:v4` speech to text with `language_code: unknown`, so Sarvam detects Malayalam, English or a mix for every piece; `mode: transcribe` writes numbers as digits. The app records until a pause of about 0.9 s (25 s at most), sends that piece, and keeps listening; pieces are written in the order spoken. Cast names, characters and sets on the sheet go along as key terms so names like Jaison and Shibu are spelt as on the sheet.
 - **No guessing:** Evide checks the reply against the pasted text. A time is kept only if it is written on that line, a description only if it was copied rather than rewritten, a set only if its words are on the line. A line with a scene number stays a scene even without a time, and is flagged “No time found” rather than filled in.
-- **Settings:** `js/config.js` has `aiKey` (a Sarvam API subscription key) and `aiBase` (empty means `https://api.sarvam.ai`; a small server of your own that adds the key also works). Both are empty in the repository. With neither set, Evide reads scene numbers and times on the device and the mic uses the browser’s own voice typing in Indian English.
+- **Settings:** `js/config.js` has `aiKey` (a Sarvam API subscription key) and `aiBase` (empty means `https://api.sarvam.ai`; a small server of your own that adds the key also works). Both are empty in the repository. The publish workflow fills `aiKey` from the `SARVAM_API_KEY` repository secret, in the published copy only. With neither set, Evide reads scene numbers and times on the device and the mic uses the browser’s own voice typing in Indian English.
+- **The key is public on the site.** GitHub Pages only serves files, so a key the browser uses can be read by anyone who opens the site. Keep a spending limit on the Sarvam account, and change the key there if it is misused. To keep a key private, run a small server that adds it and set `aiBase` to that server instead.
 - **If the AI fails** (rate limit, no network, wrong key), Evide says why and still reads numbers and times.
 - **Check the real API from a terminal:** `SARVAM_API_KEY=… node tests/ai-live.mjs [clip.wav …]`. It reads the sample list and transcribes any audio files given.
 
@@ -73,6 +74,8 @@ The unit tests cover time formatting (12 AM / 12 PM), sorting, validation, the s
 ## Deploy
 
 GitHub Pages serves the `gh-pages` branch. Pushing to `main` runs the unit tests in GitHub Actions and, if they pass, publishes the site to `gh-pages` (`.github/workflows/pages.yml`). No other service is used.
+
+**AI key:** in the repository, Settings → Secrets and variables → Actions → New repository secret, name `SARVAM_API_KEY`. The next publish writes it into the published `js/config.js`. To publish again without a code change: Actions → Test and publish → Run workflow. Deleting the secret and publishing again takes the key off the site.
 
 ## Code layout
 
